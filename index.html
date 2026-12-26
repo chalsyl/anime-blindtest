@@ -56,6 +56,7 @@
                         <select id="multi-mode-select">
                             <option value="draft">Mode Défi (Sélection de morceaux)</option>
                             <option value="classic">Mode Classique (Aléatoire synchro)</option>
+                            <option value="battle">Mode Duel à Thème (Choix & Notes)</option>
                         </select>
                     </div>
                     <input type="text" id="username" placeholder="Votre pseudo" max-length="12">
@@ -121,6 +122,106 @@
                 <p id="opponent-progress-text">L'adversaire est à la question 0/10...</p>
             </div>
         </div>
+
+        <!-- 2D. MODE DUEL À THÈME — PHASE DE CHOIX (1 PARMI 5) -->
+<div id="screen-battle-select" class="screen hidden">
+    <h2>Duel à Thème</h2>
+    <div class="battle-top-bar">
+        <span id="battle-round-progress" class="battle-pill">Manche 1 / 10</span>
+        <span id="battle-opponent-select-status" class="battle-opponent-status">Adversaire : 0 / 10</span>
+    </div>
+
+    <div class="battle-theme-banner">
+        Thème de la manche : <strong id="battle-theme-badge">OP • Action</strong>
+    </div>
+
+    <div id="battle-preview-wrapper" class="battle-preview-wrapper hidden">
+        <div class="battle-preview-header">
+            <span id="battle-preview-title">Aperçu</span>
+            <button id="btn-battle-stop-preview" type="button" class="battle-stop-btn">✖ Fermer</button>
+        </div>
+        <div id="battle-preview-box" class="battle-media-box"></div>
+    </div>
+
+    <div id="battle-select-active-area" class="battle-active-area">
+        <p class="battle-hint">Choisissez <strong>1 morceau</strong> parmi vos 3 propositions :</p>
+        <div id="battle-options-grid" class="battle-options-grid"></div>
+        <div class="battle-action-row">
+            <button id="btn-battle-reroll" type="button" class="btn secondary">🎲 Reroll (1 restant · -0.5 pt)</button>
+            <button id="btn-battle-confirm-pick" type="button" class="btn" disabled>Valider mon choix</button>
+        </div>
+    </div>
+
+    <!-- ATTENTE DE L'ADVERSAIRE (VIVANTE) -->
+    <div id="battle-select-waiting" class="waiting-card hidden">
+        <h3>Sélections terminées !</h3>
+        <div id="battle-wait-select-track" class="opponent-progress-bar-container">
+            <div id="battle-wait-select-bar" class="opponent-progress-bar"></div>
+        </div>
+        <p id="battle-wait-select-text">En attente de l'adversaire...</p>
+
+        <div id="battle-my-picks-preview" class="battle-my-list-box">
+            <h4>Vos choix validés</h4>
+            <div id="battle-my-picks-list" class="battle-my-list"></div>
+        </div>
+    </div>
+</div>
+
+<!-- 2E. MODE DUEL À THÈME — PHASE DE NOTATION -->
+<div id="screen-battle-judge" class="screen hidden">
+    <h2>Notation de l'adversaire</h2>
+    <div class="battle-top-bar">
+        <span id="battle-judge-progress" class="battle-pill">Notation 1 / 10</span>
+        <span id="battle-judge-opponent-name" class="battle-opponent-status">Choix de l'adversaire</span>
+    </div>
+
+    <div class="battle-theme-banner">
+        Thème : <strong id="battle-judge-theme">OP • Action</strong>
+    </div>
+
+    <div id="battle-judge-active-area" class="battle-active-area">
+        <div class="battle-judge-card">
+            <img id="battle-judge-song-img" src="" alt="">
+            <div class="battle-judge-info">
+                <span id="battle-judge-song-badge" class="battle-type-inline">OP 1</span>
+                <h3 id="battle-judge-song-title">Titre de l'animé</h3>
+            </div>
+        </div>
+
+        <div id="battle-judge-media" class="battle-media-box"></div>
+
+        <div class="battle-rating-box">
+            <label for="battle-rate-slider">Votre note sur 10 :</label>
+            <div class="battle-rating-controls">
+                <input id="battle-rate-slider" type="range" min="0" max="10" step="0.1" value="5">
+                <div class="battle-rate-number-wrap">
+                    <input id="battle-rate-input" type="number" min="0" max="10" step="0.1" value="5.0">
+                    <span>/ 10</span>
+                </div>
+            </div>
+        </div>
+
+        <div class="battle-action-row">
+            <button id="btn-battle-prev-rating" type="button" class="btn secondary" disabled>⬅️ Note précédente</button>
+            <button id="btn-battle-submit-rating" type="button" class="btn">Valider la note</button>
+        </div>
+    </div>
+
+    <!-- ATTENTE DE LA FIN DES NOTES DE L'ADVERSAIRE (VIVANTE) -->
+    <div id="battle-judge-waiting" class="waiting-card hidden">
+        <h3>Notes envoyées !</h3>
+        <div id="battle-wait-judge-track" class="opponent-progress-bar-container">
+            <div id="battle-wait-judge-bar" class="opponent-progress-bar"></div>
+        </div>
+        <p id="battle-wait-judge-text">En attente des notes de l'adversaire...</p>
+        <button id="btn-battle-edit-ratings" type="button" class="btn secondary">✏️ Modifier une note</button>
+
+        <div class="battle-my-list-box">
+            <h4>Vos notes attribuées</h4>
+            <div id="battle-my-ratings-list" class="battle-my-list"></div>
+        </div>
+    </div>
+</div>
 
         <!-- 3. ZONE DE JEU -->
         <div id="screen-game" class="screen hidden">
@@ -257,6 +358,106 @@
                 <p id="final-p1">Joueur 1 : 0 pts</p>
                 <p id="final-p2" class="hidden">Joueur 2 : 0 pts</p>
             </div>
+
+            <!-- RÉSULTATS DU MODE DUEL À THÈME -->
+<div id="battle-results-container" class="battle-results-container hidden">
+    <div id="battle-montage-stage" class="montage-stage">
+        <div class="montage-main">
+            <div class="montage-top-strip">
+                <span id="montage-duel-badge" class="montage-duel-badge">⚔️ DUEL 1 / 10</span>
+                <span id="montage-round-theme" class="montage-theme-chip">OP • Action</span>
+                <button id="btn-montage-exit-fs" type="button" class="montage-exit-fs-btn">✕ Quitter plein écran</button>
+            </div>
+
+            <div class="montage-viewport">
+                <div id="montage-slot-0" class="montage-slot">
+                <div id="montage-yt-0" class="montage-yt-layer"></div>
+                <video id="montage-vid-0" class="montage-vid-layer" controls playsinline preload="auto"></video>
+            </div>
+            <div id="montage-slot-1" class="montage-slot">
+                <div id="montage-yt-1" class="montage-yt-layer"></div>
+                <video id="montage-vid-1" class="montage-vid-layer" controls playsinline preload="auto"></video>
+            </div>
+            <div id="montage-slot-2" class="montage-slot">
+                <div id="montage-yt-2" class="montage-yt-layer"></div>
+                <video id="montage-vid-2" class="montage-vid-layer" controls playsinline preload="auto"></video>
+            </div>
+
+                <div id="montage-cut-flash" class="montage-cut-flash"></div>
+
+                <div id="montage-buffering-badge" class="montage-buffering-badge hidden">
+                    <span class="montage-spinner"></span> Chargement…
+                </div>
+
+                <!-- Bouton discret affiché uniquement si le navigateur force le muet -->
+                <button id="btn-montage-unmute" type="button" class="montage-unmute-btn hidden">🔇 Activer le son</button>
+
+                <!-- Compte à rebours synchro automatique (plus de bouton "Lancer") -->
+                <div id="montage-countdown-overlay" class="montage-overlay hidden">
+                    <div class="montage-countdown-box">
+                        <p>Démarrage synchronisé…</p>
+                        <div id="montage-countdown-text" class="montage-countdown-number">2</div>
+                    </div>
+                </div>
+
+                <!-- Écran final vainqueur -->
+                <div id="montage-winner-overlay" class="montage-overlay hidden">
+                    <div class="montage-winner-box">
+                        <div class="montage-trophy">🏆</div>
+                        <h3 id="montage-winner-title">Vainqueur</h3>
+                        <p id="montage-winner-subtitle">0.0 vs 0.0 pts</p>
+                        <p id="montage-tiebreak-note" class="montage-tiebreak-note hidden"></p>
+                        <button id="btn-montage-replay-end" type="button" class="btn">🔁 Revoir le montage</button>
+                    </div>
+                </div>
+            </div>
+
+            <div class="montage-bottom-bar">
+                <div class="montage-bottom-info">
+                    <span id="montage-clip-title" class="montage-clip-title">—</span>
+                    <span id="montage-clip-note" class="montage-clip-note">NOTE : —</span>
+                </div>
+                <div class="montage-progress-track">
+                    <div id="montage-progress-fill" class="montage-progress-fill"></div>
+                </div>
+            </div>
+        </div>
+
+        <aside class="montage-sidebar">
+            <div id="montage-p1-card" class="montage-player-card">
+                <div id="montage-p1-name" class="montage-player-name">Joueur 1</div>
+                <img id="montage-p1-img" class="montage-player-img" src="" alt="">
+                <div id="montage-p1-score" class="montage-player-score">???</div>
+                <div id="montage-p1-stats" class="montage-player-stats">🏆 0 | 0.0 pts</div>
+            </div>
+
+            <div class="montage-vs-divider">⚔️ <span>VS</span> ⚔️</div>
+
+            <div id="montage-p2-card" class="montage-player-card">
+                <div id="montage-p2-name" class="montage-player-name">Joueur 2</div>
+                <img id="montage-p2-img" class="montage-player-img" src="" alt="">
+                <div id="montage-p2-score" class="montage-player-score">???</div>
+                <div id="montage-p2-stats" class="montage-player-stats">🏆 0 | 0.0 pts</div>
+            </div>
+        </aside>
+    </div>
+
+    <div class="montage-controls">
+        <button id="btn-montage-prev" type="button" class="btn secondary montage-ctrl-btn">⏮ Précédent</button>
+        <button id="btn-montage-play-pause" type="button" class="btn secondary montage-ctrl-btn">⏸ Pause</button>
+        <button id="btn-montage-next" type="button" class="btn secondary montage-ctrl-btn">Suivant ⏭</button>
+        <button id="btn-montage-replay" type="button" class="btn secondary montage-ctrl-btn">🔁 Recommencer</button>
+        <button id="btn-montage-fullscreen" type="button" class="btn secondary montage-ctrl-btn">⛶ Plein écran</button>
+        <button id="btn-montage-toggle-details" type="button" class="btn secondary montage-ctrl-btn">📊 Détail des manches</button>
+    </div>
+
+    <!-- DISTINCTIONS DU DUEL -->
+    <div id="battle-awards-box" class="battle-awards-box hidden"></div>
+
+    <!-- RÉCAPITULATIF MANCHE PAR MANCHE (AFFICHABLE EN 1 CLIC) -->
+    <div id="battle-total-summary" class="duel-summary-box hidden"></div>
+    <div id="battle-rounds-summary" class="battle-rounds-summary hidden"></div>
+</div>
 
             <!-- HISTORIQUE DES MUSIQUES -->
             <div class="history-section">

@@ -60,6 +60,7 @@ let controlsInterval = null;
 
 let selectedSongIds = [];
 let loadedQuestionKey = -1; 
+let activeRoomRef = null;
 
 // NETTOYEUR DE TIMERS FANTÔMES
 function clearAllTimers() {
@@ -2108,10 +2109,17 @@ async function startSoloGame() {
 }
 
 function createRoom() {
+    clearAllTimers();
+if (activeRoomRef) {
+    off(activeRoomRef);
+    activeRoomRef = null;
+}
     if (!ytPlayer || typeof ytPlayer.loadVideoById !== "function") return alert("Patientez...");
     if (animeDatabase.length === 0) return;
     unlockNativePlayer();
-    
+    hideBattleResultsUI();
+    resetBattleLocalState();
+
     const userInp = document.getElementById('username');
     const username = userInp && userInp.value.trim() !== "" ? userInp.value.trim() : "Joueur 1";
     const typeSelect = document.getElementById('music-type-select');
@@ -2130,14 +2138,14 @@ function createRoom() {
     myRole = "p1";
     gameMode = "multi";
     playedHistory = [];
-    
+
     // --- RÉINITIALISATION LOCALE DE LA VARIABLE ---
-    loadedQuestionKey = -1; // <--- C'est ici qu'il faut le placer en mémoire JavaScript !
+    loadedQuestionKey = -1;
 
-    const playlist = generatePlaylist(totalQuestions, musicType, randomStart);
-    if (playlist.length === 0) return;
+    // ⬇️ ICI : remplacé (pas de playlist classique en mode battle)
+    const playlist = (multiGameType === "battle") ? [] : generatePlaylist(totalQuestions, musicType, randomStart);
+    if (multiGameType !== "battle" && playlist.length === 0) return;
 
-    // Firebase n'a pas besoin de connaître loadedQuestionKey
     set(ref(db, `rooms/${roomCode}`), {
         status: "waiting",
         currentQuestionIndex: 0,
@@ -2150,13 +2158,28 @@ function createRoom() {
         multiGameType: multiGameType,
         playlist: playlist,
         players: {
-            p1: { name: username, score: 0, hasAnswered: false, isCorrect: false, playAgain: false, isReady: false, isSelectionReady: false, isFinished: false, currentQuestionIndex: 0 }
+            p1: {
+                name: username,
+                score: 0,
+                hasAnswered: false,
+                isCorrect: false,
+                playAgain: false,
+                isReady: false,
+                isSelectionReady: false,
+                isFinished: false,
+                currentQuestionIndex: 0,
+                // ⬇️ ICI : les 4 nouveaux champs ajoutés
+                isBattleSelectionReady: false,
+                isBattleRatingReady: false,
+                battleSelectCount: 0,
+                battleRateCount: 0
+            }
         }
     }).then(async () => {
         document.getElementById('normal-round-counter').classList.remove('hidden');
-  document.getElementById('ascension-hearts-box').classList.add('hidden');
-  document.getElementById('ascension-floor-pill').classList.add('hidden');
-  document.getElementById('powers-bar').classList.add('hidden');
+        document.getElementById('ascension-hearts-box').classList.add('hidden');
+        document.getElementById('ascension-floor-pill').classList.add('hidden');
+        document.getElementById('powers-bar').classList.add('hidden');
         document.getElementById('display-room-code').innerText = roomCode;
         document.getElementById('display-room-mode').innerText = musicType;
         document.getElementById('display-room-length').innerText = totalQuestions;
@@ -2165,23 +2188,30 @@ function createRoom() {
         document.getElementById('btn-start-game').classList.remove('hidden');
         document.getElementById('waiting-msg').classList.add('hidden');
         showScreen('screen-lobby');
-        
+
         if (playlist.length > 0) {
             questionsPlaylist = playlist;
             await preloadFirstVideo();
             preloadUpcomingVideos(0);
             preloadImages(playlist[0]);
         }
-        
+
         listenToRoom();
     });
 }
 
 function joinRoom() {
+    clearAllTimers();
+if (activeRoomRef) {
+    off(activeRoomRef);
+    activeRoomRef = null;
+}
     if (!ytPlayer || typeof ytPlayer.loadVideoById !== "function") return alert("Patientez...");
     if (animeDatabase.length === 0) return;
     unlockNativePlayer();
-    
+    hideBattleResultsUI();
+    resetBattleLocalState();
+
     const userInp = document.getElementById('username');
     const username = userInp && userInp.value.trim() !== "" ? userInp.value.trim() : "Joueur 2";
     const codeInp = document.getElementById('room-code-input');
@@ -2206,12 +2236,17 @@ function joinRoom() {
             isReady: false,
             isSelectionReady: false,
             isFinished: false,
-            currentQuestionIndex: 0
+            currentQuestionIndex: 0,
+            // ⬇️ ICI : les 4 nouveaux champs ajoutés
+            isBattleSelectionReady: false,
+            isBattleRatingReady: false,
+            battleSelectCount: 0,
+            battleRateCount: 0
         }).then(async () => {
             document.getElementById('normal-round-counter').classList.remove('hidden');
-  document.getElementById('ascension-hearts-box').classList.add('hidden');
-  document.getElementById('ascension-floor-pill').classList.add('hidden');
-  document.getElementById('powers-bar').classList.add('hidden');
+            document.getElementById('ascension-hearts-box').classList.add('hidden');
+            document.getElementById('ascension-floor-pill').classList.add('hidden');
+            document.getElementById('powers-bar').classList.add('hidden');
             document.getElementById('display-room-code').innerText = roomCode;
             document.getElementById('display-room-mode').innerText = roomData.musicType;
             document.getElementById('display-room-length').innerText = roomData.totalQuestions;
@@ -2220,7 +2255,7 @@ function joinRoom() {
             document.getElementById('btn-start-game').classList.add('hidden');
             document.getElementById('waiting-msg').classList.remove('hidden');
             showScreen('screen-lobby');
-            
+
             if (roomData.playlist && roomData.playlist.length > 0) {
                 questionsPlaylist = roomData.playlist;
                 await preloadFirstVideo();
@@ -2235,13 +2270,23 @@ function joinRoom() {
 
 function listenToRoom() {
     if (!roomCode) return;
-    const roomRef = ref(db, `rooms/${roomCode}`);
-    
-    off(roomRef);
+    if (activeRoomRef) off(activeRoomRef);
+    activeRoomRef = ref(db, `rooms/${roomCode}`);
 
-    onValue(roomRef, (snapshot) => {
+    onValue(activeRoomRef, (snapshot) => {
         const room = snapshot.val();
         if (!room) return;
+
+        if (multiGameType === "battle" || room.multiGameType === "battle") {
+    console.info("[Battle DEBUG] status =", room.status, {
+        p1Sel: room.players?.p1?.isBattleSelectionReady,
+        p2Sel: room.players?.p2?.isBattleSelectionReady,
+        p1Rate: room.players?.p1?.isBattleRatingReady,
+        p2Rate: room.players?.p2?.isBattleRatingReady,
+        p1Replay: room.players?.p1?.playAgain,
+        p2Replay: room.players?.p2?.playAgain
+    });
+}
 
         multiGameType = room.multiGameType || "draft";
         totalQuestions = room.totalQuestions || 10;
@@ -2249,8 +2294,124 @@ function listenToRoom() {
         randomStart = room.randomStart || false;
 
         if (room.status === "waiting") {
-            if (room.players.p1) document.getElementById('lobby-p1').innerText = room.players.p1.name;
-            if (room.players.p2) document.getElementById('lobby-p2').innerText = room.players.p2.name;
+            if (room.players?.p1) document.getElementById('lobby-p1').innerText = room.players.p1.name;
+            const hasP2 = Boolean(room.players?.p2);
+            document.getElementById('lobby-p2').innerText = hasP2 ? room.players.p2.name : "En attente...";
+
+            if (myRole === "p1") {
+                const startBtn = document.getElementById('btn-start-game');
+                if (startBtn) {
+                    startBtn.disabled = !hasP2;
+                    startBtn.innerText = hasP2 ? "Lancer la partie" : "En attente du Joueur 2...";
+                }
+            }
+            return; // Verrou strict : impossible d'exécuter la suite tant que status === "waiting"
+        }
+
+        // --- PHASE DE CHOIX (MODE DUEL À THÈME) ---
+        if (room.status === "battle_selection" && multiGameType === "battle") {
+            const total = Math.max(1, normalizeBattleArray(room.battleRounds).length || Number(room.totalQuestions) || totalQuestions || 1);
+            const p1Data = room.players?.p1 || {};
+            const p2Data = room.players?.p2 || {};
+            const p1Count = Math.max(Number(p1Data.battleSelectCount) || 0, countDefinedEntries(p1Data.battlePicks));
+            const p2Count = Math.max(Number(p2Data.battleSelectCount) || 0, countDefinedEntries(p2Data.battlePicks));
+            const p1Ready = Boolean(p1Data.isBattleSelectionReady) || p1Count >= total;
+            const p2Ready = Boolean(p2Data.isBattleSelectionReady) || p2Count >= total;
+
+            const oppData = myRole === "p1" ? p2Data : p1Data;
+            const oppCount = Math.min(total, myRole === "p1" ? p2Count : p1Count);
+            const oppReady = myRole === "p1" ? p2Ready : p1Ready;
+            const oppName = oppData.name || "Adversaire";
+
+            if (document.getElementById('screen-battle-select').classList.contains('hidden') && (!p1Ready || !p2Ready)) {
+                clearAllTimers();
+                resetBattleLocalState();
+                startBattleSelectionScreen(room);
+            }
+
+            document.getElementById('battle-opponent-select-status').innerText = `${oppName} : ${oppCount} / ${total}`;
+            setBattleProgressBar('battle-wait-select-bar', 'battle-wait-select-track', oppCount, total, true);
+            document.getElementById('battle-wait-select-text').innerText =
+                oppReady ? `${oppName} est prêt !` : `${oppName} choisit (${oppCount}/${total})...`;
+
+            if (p1Ready && p2Ready && battleTransitionLock !== "battle_judging") {
+                if (myRole === "p1") {
+                    battleTransitionLock = "battle_judging";
+                    update(ref(db, `rooms/${roomCode}`), { status: "battle_judging" })
+                        .then(() => console.info("[Battle] Passage à battle_judging."))
+                        .catch(err => {
+                            battleTransitionLock = "";
+                            console.error("[Battle] Échec passage à battle_judging :", err);
+                        });
+                } else {
+                    battleTransitionLock = "battle_judging";
+                    setTimeout(() => {
+                        get(ref(db, `rooms/${roomCode}/status`)).then(snap => {
+                            if (snap.val() === "battle_selection") {
+                                update(ref(db, `rooms/${roomCode}`), { status: "battle_judging" })
+                                    .catch(err => console.error("[Battle] Relais p2 échoué :", err));
+                            }
+                        });
+                    }, 1200);
+                }
+            }
+            return;
+        }
+
+        // --- PHASE DE NOTATION (MODE DUEL À THÈME) ---
+        if (room.status === "battle_judging" && multiGameType === "battle") {
+            const total = Math.max(1, normalizeBattleArray(room.battleRounds).length || Number(room.totalQuestions) || totalQuestions || 1);
+            const p1Data = room.players?.p1 || {};
+            const p2Data = room.players?.p2 || {};
+            const p1Count = Math.max(Number(p1Data.battleRateCount) || 0, countDefinedEntries(p1Data.battleRatingsGiven));
+            const p2Count = Math.max(Number(p2Data.battleRateCount) || 0, countDefinedEntries(p2Data.battleRatingsGiven));
+            const p1Ready = Boolean(p1Data.isBattleRatingReady) || p1Count >= total;
+            const p2Ready = Boolean(p2Data.isBattleRatingReady) || p2Count >= total;
+
+            const oppData = myRole === "p1" ? p2Data : p1Data;
+            const oppCount = Math.min(total, myRole === "p1" ? p2Count : p1Count);
+            const oppReady = myRole === "p1" ? p2Ready : p1Ready;
+            const oppName = oppData.name || "Adversaire";
+
+            if (document.getElementById('screen-battle-judge').classList.contains('hidden') && (!p1Ready || !p2Ready)) {
+                battleTransitionLock = "";
+                startBattleJudgeScreen(room);
+            }
+
+            setBattleProgressBar('battle-wait-judge-bar', 'battle-wait-judge-track', oppCount, total, false);
+            document.getElementById('battle-wait-judge-text').innerText =
+                oppReady ? `${oppName} a fini de noter !` : `${oppName} note vos choix (${oppCount}/${total})...`;
+
+            if (p1Ready && p2Ready && battleTransitionLock !== "finished") {
+                if (myRole === "p1") {
+                    battleTransitionLock = "finished";
+                    update(ref(db, `rooms/${roomCode}`), {
+                        status: "finished",
+                        hofSaved: false,
+                        battleMontage: { startAt: Date.now() + 2500 }
+                    })
+                        .then(() => console.info("[Battle] Passage aux résultats (montage synchro)."))
+                        .catch(err => {
+                            battleTransitionLock = "";
+                            console.error("[Battle] Échec passage à finished :", err);
+                        });
+                } else {
+                    battleTransitionLock = "finished";
+                    setTimeout(() => {
+                        get(ref(db, `rooms/${roomCode}/status`)).then(snap => {
+                            if (snap.val() === "battle_judging") {
+                                update(ref(db, `rooms/${roomCode}`), {
+                                    status: "finished",
+                                    hofSaved: false,
+                                    battleMontage: { startAt: Date.now() + 2500 }
+                                })
+                                    .catch(err => console.error("[Battle] Relais p2 finished échoué :", err));
+                            }
+                        });
+                    }, 1200);
+                }
+            }
+            return;
         }
 
         // --- PHASE DE SÉLECTION (MODE DÉFI) ---
@@ -2297,12 +2458,24 @@ function listenToRoom() {
 
         // --- RELANCE MULTIJOUEUR ---
         if (room.status === "finished") {
-            if (myRole === "p1" && room.players.p1 && room.players.p1.playAgain && room.players.p2 && room.players.p2.playAgain) {
+            const p1WantReplay = room.players?.p1?.playAgain === true;
+            const p2WantReplay = room.players?.p2?.playAgain === true;
+
+            if (myRole === "p1" && p1WantReplay && p2WantReplay) {
                 if (multiGameType === "draft") {
+                    console.warn("[Battle DEBUG] RELANCE DÉCLENCHÉE → battle_selection !");
                     update(ref(db, `rooms/${roomCode}`), {
                         status: "selection",
                         "players/p1/score": 0, "players/p1/hasAnswered": false, "players/p1/isCorrect": false, "players/p1/playAgain": false, "players/p1/isSelectionReady": false, "players/p1/isFinished": false, "players/p1/currentQuestionIndex": 0,
                         "players/p2/score": 0, "players/p2/hasAnswered": false, "players/p2/isCorrect": false, "players/p2/playAgain": false, "players/p2/isSelectionReady": false, "players/p2/isFinished": false, "players/p2/currentQuestionIndex": 0
+                    });
+                } else if (multiGameType === "battle") {
+                    const newRounds = generateBattleRounds(room.totalQuestions, room.musicType);
+                    update(ref(db, `rooms/${roomCode}`), {
+                        status: "battle_selection",
+                        battleRounds: newRounds,
+                        "players/p1/playAgain": false, "players/p1/isBattleSelectionReady": false, "players/p1/isBattleRatingReady": false, "players/p1/battleSelectCount": 0, "players/p1/battleRateCount": 0, "players/p1/battlePicks": null, "players/p1/battleRatingsGiven": null,
+                        "players/p2/playAgain": false, "players/p2/isBattleSelectionReady": false, "players/p2/isBattleRatingReady": false, "players/p2/battleSelectCount": 0, "players/p2/battleRateCount": 0, "players/p2/battlePicks": null, "players/p2/battleRatingsGiven": null
                     });
                 } else {
                     const newPlaylist = generatePlaylist(room.totalQuestions, room.musicType, room.randomStart);
@@ -2312,6 +2485,7 @@ function listenToRoom() {
                         "players/p2/score": 0, "players/p2/hasAnswered": false, "players/p2/isCorrect": false, "players/p2/playAgain": false, "players/p2/isReady": false, "players/p2/isFinished": false
                     });
                 }
+                return;
             }
         }
 
@@ -2373,6 +2547,7 @@ function listenToRoom() {
                     }
                 }
             }
+            
 
             // Mode Classique
             if (multiGameType === "classic") {
@@ -2431,7 +2606,9 @@ function listenToRoom() {
 
         if (room.status === "finished" && document.getElementById('screen-results').classList.contains('hidden')) {
             clearAllTimers();
-            endGame(room);
+            if (multiGameType === "battle") endGameBattle(room);
+            else endGame(room);
+        
         }
     });
 }
@@ -2444,12 +2621,1793 @@ function resumeAfterPerk() {
     loadQuestion();
 }
 
-function launchGame() {
+async function launchGame() {
+    if (!roomCode || myRole !== "p1") return;
+    const snap = await get(ref(db, `rooms/${roomCode}`));
+    const room = snap.val();
+    if (!room || !room.players || !room.players.p2) {
+        return alert("Attendez que le Joueur 2 rejoigne le salon !");
+    }
+
     if (multiGameType === "draft") {
         update(ref(db, `rooms/${roomCode}`), { status: "selection" });
+    } else if (multiGameType === "battle") {
+        const rounds = generateBattleRounds(room.totalQuestions || totalQuestions, room.musicType || "Mix");
+        if (rounds.length === 0) return;
+        update(ref(db, `rooms/${roomCode}`), {
+            status: "battle_selection",
+            battleRounds: rounds,
+            "players/p1/playAgain": false,
+            "players/p1/isBattleSelectionReady": false,
+            "players/p1/isBattleRatingReady": false,
+            "players/p1/battleSelectCount": 0,
+            "players/p1/battleRateCount": 0,
+            "players/p1/battlePicks": null,
+            "players/p1/battleRatingsGiven": null,
+            "players/p2/playAgain": false,
+            "players/p2/isBattleSelectionReady": false,
+            "players/p2/isBattleRatingReady": false,
+            "players/p2/battleSelectCount": 0,
+            "players/p2/battleRateCount": 0,
+            "players/p2/battlePicks": null,
+            "players/p2/battleRatingsGiven": null
+        });
     } else {
         update(ref(db, `rooms/${roomCode}`), { status: "playing", roundStatus: "loading", roundWinner: "none" });
     }
+}
+
+// =====================================================================
+// --- MODE DUEL À THÈME (CHOIX 1 PARMI 3 & NOTATION /10 AU 0.1) ---
+// =====================================================================
+const BATTLE_CHOICES_COUNT = 3;
+const BATTLE_REROLL_PENALTY = 0.5;
+
+let battleRounds = [];
+let battleSelectIndex = 0;
+let battlePendingPick = null;
+let battleMyPicks = [];
+let battleRerollUsed = false;
+let battlePenalty = 0;
+let battleJudgeIndex = 0;
+let battleMyRatings = [];
+let battleOpponentPicksCache = [];
+let battleOpponentNameCache = "Adversaire";
+let battleTransitionLock = "";
+let lastBattleOppSelectCount = 0;
+let lastBattleOppRateCount = 0;
+let montageAutoLaunchTimer = null;
+let montageCountdownInterval = null;
+let montageAutoLaunchedFor = "";
+
+function normalizeBattleArray(value) {
+    if (!value) return [];
+    return Array.isArray(value) ? value : Object.values(value);
+}
+
+function sanitizeBattleSong(song) {
+    return {
+        id: song.id ?? 0,
+        title: String(song.title || "Inconnu"),
+        image: String(song.image || ""),
+        YoutubeId: String(song.YoutubeId || song.youtubeId || ""),
+        type: String(song.type || "").toUpperCase()
+    };
+}
+
+function formatScore1(num) {
+    return (Math.round((Number(num) || 0) * 10) / 10).toFixed(1);
+}
+
+function resetBattleLocalState() {
+    battleRounds = [];
+    battleSelectIndex = 0;
+    battlePendingPick = null;
+    battleMyPicks = [];
+    battleJudgeIndex = 0;
+    battleMyRatings = [];
+    battleOpponentPicksCache = [];
+    battleOpponentNameCache = "Adversaire";
+    battleTransitionLock = "";
+    clearBattleMedia();
+    battleRerollUsed = false;
+    battlePenalty = 0;
+    lastBattleOppSelectCount = 0;
+    lastBattleOppRateCount = 0;
+    montageAutoLaunchedFor = "";
+    clearTimeout(montageAutoLaunchTimer);
+    clearInterval(montageCountdownInterval);
+    montageAutoLaunchTimer = null;
+    montageCountdownInterval = null;
+}
+
+function clearBattleMedia() {
+    const prevBox = document.getElementById('battle-preview-box');
+    const prevWrap = document.getElementById('battle-preview-wrapper');
+    const judgeBox = document.getElementById('battle-judge-media');
+    if (prevBox) prevBox.innerHTML = "";
+    if (prevWrap) prevWrap.classList.add('hidden');
+    if (judgeBox) judgeBox.innerHTML = "";
+}
+
+function hideBattleResultsUI() {
+    if (getFullscreenElement()?.id === 'battle-montage-stage') {
+        if (document.exitFullscreen) document.exitFullscreen().catch(() => {});
+        else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
+    }
+    clearTimeout(montageAutoLaunchTimer);
+    clearInterval(montageCountdownInterval);
+    montageAutoLaunchTimer = null;
+    montageCountdownInterval = null;
+    if (typeof stopBattleMontage === "function") stopBattleMontage();
+    const container = document.querySelector('.container');
+    if (container) container.classList.remove('wide-battle', 'montage-active');
+    document.getElementById('battle-results-container')?.classList.add('hidden');
+    document.getElementById('battle-awards-box')?.classList.add('hidden');
+    document.getElementById('battle-hof-box')?.classList.add('hidden');
+
+    document.querySelector('.final-scores')?.classList.remove('hidden');
+    document.querySelector('.history-section')?.classList.remove('hidden');
+}
+
+function preloadBattleRoundAssets(roundIndex) {
+    const round = battleRounds[roundIndex];
+    if (!round) return;
+    const options = normalizeBattleArray(myRole === "p1" ? round.p1Options : round.p2Options);
+    options.forEach(song => {
+        if (song.image) {
+            const img = new Image();
+            img.src = song.image;
+        }
+        if (isDirectVideoUrl(song.YoutubeId)) {
+            getDirectVideoUrl(song.YoutubeId).catch(() => {});
+        }
+    });
+}
+
+async function renderBattleMedia(containerEl, youtubeIdOrUrl, autoplay = false) {
+    if (!containerEl) return;
+    containerEl.innerHTML = "<p style='color:#94a3b8; font-size:0.85rem; margin:0;'>Chargement...</p>";
+
+    if (!youtubeIdOrUrl) {
+        containerEl.innerHTML = "<p style='color:#ef4444; font-size:0.85rem; margin:0;'>Média indisponible.</p>";
+        return;
+    }
+
+    if (isDirectVideoUrl(youtubeIdOrUrl)) {
+        const directUrl = await getDirectVideoUrl(youtubeIdOrUrl);
+        if (!directUrl) {
+            containerEl.innerHTML = "<p style='color:#ef4444; font-size:0.85rem; margin:0;'>Impossible de charger la vidéo.</p>";
+            return;
+        }
+        containerEl.innerHTML = `<video src="${directUrl}" controls ${autoplay ? "autoplay" : ""} playsinline></video>`;
+    } else {
+        const ap = autoplay ? 1 : 0;
+        containerEl.innerHTML = `<iframe src="https://www.youtube-nocookie.com/embed/${encodeURIComponent(youtubeIdOrUrl)}?autoplay=${ap}&controls=1&rel=0" allow="autoplay; encrypted-media" allowfullscreen></iframe>`;
+    }
+}
+
+function getBattleThemePools(musicTypeChoice = "Mix") {
+    const poolMap = new Map();
+    const minBoth = BATTLE_CHOICES_COUNT * 2;
+
+    for (const song of animeDatabase) {
+        if (!song || !song.title || !(song.YoutubeId || song.youtubeId)) continue;
+        const type = String(song.type || "").trim().toUpperCase();
+        if (type !== "OP" && type !== "ED") continue;
+        if (musicTypeChoice === "OP" && type !== "OP") continue;
+        if (musicTypeChoice === "ED" && type !== "ED") continue;
+
+        const tags = [];
+        if (Array.isArray(song.genres)) {
+            song.genres.forEach(g => {
+                const name = String(g || "").trim();
+                if (name) tags.push({ kind: "Genre", name });
+            });
+        }
+        if (Array.isArray(song.themes)) {
+            song.themes.forEach(t => {
+                const name = String(t || "").trim();
+                if (name) tags.push({ kind: "Thème", name });
+            });
+        }
+
+        const titleKey = song.title.trim().toLowerCase();
+        for (const tag of tags) {
+            const key = `${type}::${tag.kind}::${tag.name.toLowerCase()}`;
+            if (!poolMap.has(key)) {
+                poolMap.set(key, { type, kind: tag.kind, tag: tag.name, songs: [], seenTitles: new Set() });
+            }
+            const pool = poolMap.get(key);
+            if (!pool.seenTitles.has(titleKey)) {
+                pool.seenTitles.add(titleKey);
+                pool.songs.push(song);
+            }
+        }
+    }
+
+    const allPools = [...poolMap.values()];
+    const fullPools = allPools.filter(p => p.songs.length >= minBoth);
+    if (fullPools.length > 0) return fullPools;
+    return allPools.filter(p => p.songs.length >= BATTLE_CHOICES_COUNT);
+}
+
+function pickBattleChoices(poolSongs, excludedTitles = new Set()) {
+    const remaining = poolSongs.filter(s => !excludedTitles.has(s.title.trim().toLowerCase()));
+    const shuffled = [...remaining].sort(() => Math.random() - 0.5);
+    const chosen = [];
+
+    for (const song of shuffled) {
+        if (chosen.length === BATTLE_CHOICES_COUNT) break;
+        if (!chosen.some(c => isSameFranchise(c.title, song.title))) {
+            chosen.push(song);
+        }
+    }
+    for (const song of shuffled) {
+        if (chosen.length === BATTLE_CHOICES_COUNT) break;
+        if (!chosen.some(c => c.title.trim().toLowerCase() === song.title.trim().toLowerCase())) {
+            chosen.push(song);
+        }
+    }
+    if (chosen.length < BATTLE_CHOICES_COUNT) {
+        const fallback = [...poolSongs].sort(() => Math.random() - 0.5);
+        for (const song of fallback) {
+            if (chosen.length === BATTLE_CHOICES_COUNT) break;
+            if (!chosen.some(c => c.title.trim().toLowerCase() === song.title.trim().toLowerCase())) {
+                chosen.push(song);
+            }
+        }
+    }
+    return chosen.map(sanitizeBattleSong);
+}
+
+function countDefinedEntries(val) {
+    if (!val) return 0;
+    if (Array.isArray(val)) return val.filter(v => v !== null && v !== undefined).length;
+    return Object.keys(val).filter(k => val[k] !== null && val[k] !== undefined).length;
+}
+
+function triggerProgressBump(trackId) {
+    const el = document.getElementById(trackId);
+    if (!el) return;
+    el.classList.remove('progress-bump');
+    void el.offsetWidth;
+    el.classList.add('progress-bump');
+}
+
+function setBattleProgressBar(barId, trackId, count, total, isSelect) {
+    const safeTotal = Math.max(1, Number(total) || 1);
+    const pct = Math.min(100, Math.max(0, (count / safeTotal) * 100));
+    const bar = document.getElementById(barId);
+    if (bar) {
+        requestAnimationFrame(() => {
+            bar.style.width = `${pct}%`;
+        });
+    }
+    if (isSelect) {
+        if (count > lastBattleOppSelectCount) {
+            lastBattleOppSelectCount = count;
+            triggerProgressBump(trackId);
+        }
+    } else {
+        if (count > lastBattleOppRateCount) {
+            lastBattleOppRateCount = count;
+            triggerProgressBump(trackId);
+        }
+    }
+}
+
+function renderMyBattlePicksList() {
+    const list = document.getElementById('battle-my-picks-list');
+    if (!list) return;
+    list.innerHTML = "";
+    battleMyPicks.forEach((song, i) => {
+        if (!song) return;
+        const round = battleRounds[i];
+        const row = document.createElement('div');
+        row.className = "battle-my-item";
+        row.innerHTML = `
+            <div class="battle-my-item-left">
+                <img src="${song.image || ''}" alt="">
+                <div style="min-width:0;">
+                    <div class="battle-my-item-title">${song.title}</div>
+                    <div class="battle-my-item-sub">Manche ${i + 1}${round ? ` · ${round.label}` : ''}</div>
+                </div>
+            </div>
+            <button type="button" class="btn-replay">▶ Écouter</button>
+        `;
+        row.querySelector('.btn-replay').addEventListener('click', () => playHistoryVideo(song.YoutubeId));
+        list.appendChild(row);
+    });
+}
+
+function renderMyBattleRatingsList() {
+    const list = document.getElementById('battle-my-ratings-list');
+    if (!list) return;
+    list.innerHTML = "";
+    battleMyRatings.forEach((note, i) => {
+        const song = battleOpponentPicksCache[i];
+        if (!song || note === undefined || note === null) return;
+        const row = document.createElement('div');
+        row.className = "battle-my-item";
+        row.innerHTML = `
+            <div class="battle-my-item-left">
+                <img src="${song.image || ''}" alt="">
+                <div style="min-width:0;">
+                    <div class="battle-my-item-title">${song.title}</div>
+                    <div class="battle-my-item-sub">Manche ${i + 1} · Note donnée : <strong>${formatScore1(note)} / 10</strong></div>
+                </div>
+            </div>
+            <button type="button" class="btn-replay">Éditer</button>
+        `;
+        row.querySelector('.btn-replay').addEventListener('click', () => openBattleRatingForEdit(i));
+        list.appendChild(row);
+    });
+}
+
+function updateRerollButtonUI() {
+    const btn = document.getElementById('btn-battle-reroll');
+    if (!btn) return;
+    btn.disabled = battleRerollUsed;
+    btn.innerText = battleRerollUsed
+        ? `🎲 Reroll utilisé (-${formatScore1(BATTLE_REROLL_PENALTY)} pt)`
+        : `🎲 Reroll (1 restant · -${formatScore1(BATTLE_REROLL_PENALTY)} pt)`;
+}
+
+function useBattleReroll() {
+    if (battleRerollUsed) return;
+    const round = battleRounds[battleSelectIndex];
+    if (!round) return;
+
+    const myKey = myRole === "p1" ? "p1Options" : "p2Options";
+    const oppKey = myRole === "p1" ? "p2Options" : "p1Options";
+    const curOpts = normalizeBattleArray(round[myKey]);
+    const oppOpts = normalizeBattleArray(round[oppKey]);
+
+    const excluded = new Set([
+        ...curOpts.map(s => String(s.title || "").trim().toLowerCase()),
+        ...oppOpts.map(s => String(s.title || "").trim().toLowerCase())
+    ]);
+
+    // Recherche tous les morceaux correspondant exactement au thème de cette manche
+    const matching = animeDatabase.filter(song => {
+        if (!song || !song.title || !(song.YoutubeId || song.youtubeId)) return false;
+        if (String(song.type || "").trim().toUpperCase() !== round.type) return false;
+        const list = round.kind === "Genre" ? song.genres : song.themes;
+        return Array.isArray(list) && list.some(t => String(t || "").trim().toLowerCase() === round.tag.toLowerCase());
+    });
+
+    const candidates = matching.filter(s => !excluded.has(s.title.trim().toLowerCase()));
+    if (candidates.length < BATTLE_CHOICES_COUNT) {
+        alert("Pas assez d'autres morceaux disponibles dans ce thème pour effectuer un Reroll.");
+        return;
+    }
+
+    const newOptions = pickBattleChoices(candidates);
+    if (newOptions.length < BATTLE_CHOICES_COUNT) {
+        alert("Impossible de trouver 3 nouveaux morceaux différents dans ce thème.");
+        return;
+    }
+
+    round[myKey] = newOptions;
+    battleRerollUsed = true;
+    battlePenalty = BATTLE_REROLL_PENALTY;
+    updateRerollButtonUI();
+    renderBattleSelectionRound();
+
+    update(ref(db, `rooms/${roomCode}`), {
+        [`battleRounds/${battleSelectIndex}/${myKey}`]: newOptions,
+        [`players/${myRole}/battleRerollUsed`]: true,
+        [`players/${myRole}/battlePenalty`]: BATTLE_REROLL_PENALTY
+    }).catch(err => console.error("[Battle] Échec sauvegarde Reroll :", err));
+}
+
+function generateBattleRounds(length = 10, musicTypeChoice = "Mix") {
+    const pools = getBattleThemePools(musicTypeChoice);
+    if (pools.length === 0) {
+        alert("Pas assez de morceaux avec genres/thèmes dans la base pour le mode Duel à Thème.");
+        return [];
+    }
+
+    const opPools = pools.filter(p => p.type === "OP").sort(() => Math.random() - 0.5);
+    const edPools = pools.filter(p => p.type === "ED").sort(() => Math.random() - 0.5);
+    const mixedPools = [...pools].sort(() => Math.random() - 0.5);
+
+    const rounds = [];
+    let opCursor = 0, edCursor = 0, mixCursor = 0;
+
+    for (let i = 0; i < length; i++) {
+        let pool;
+        if (musicTypeChoice === "Mix" && opPools.length > 0 && edPools.length > 0) {
+            if (Math.random() < 0.5) {
+                pool = opPools[opCursor % opPools.length];
+                opCursor++;
+            } else {
+                pool = edPools[edCursor % edPools.length];
+                edCursor++;
+            }
+        } else {
+            pool = mixedPools[mixCursor % mixedPools.length];
+            mixCursor++;
+        }
+
+        const p1Options = pickBattleChoices(pool.songs);
+        const usedByP1 = new Set(p1Options.map(s => s.title.trim().toLowerCase()));
+        const p2Options = pickBattleChoices(pool.songs, usedByP1);
+
+        rounds.push({
+            index: i,
+            type: pool.type,
+            kind: pool.kind,
+            tag: pool.tag,
+            label: `${pool.type} • ${pool.tag}`,
+            p1Options,
+            p2Options
+        });
+    }
+
+    return rounds;
+}
+
+function startBattleSelectionScreen(room) {
+    battleRounds = normalizeBattleArray(room.battleRounds);
+    battleSelectIndex = 0;
+    battlePendingPick = null;
+    battleRerollUsed = false;
+    battlePenalty = 0;
+    battleMyPicks = [];
+    clearBattleMedia();
+    updateRerollButtonUI();
+
+    const container = document.querySelector('.container');
+    if (container) container.classList.add('wide-battle');
+
+    const themeBanner = document.querySelector('#screen-battle-select .battle-theme-banner');
+    if (themeBanner) themeBanner.classList.remove('hidden');
+
+    document.getElementById('battle-select-active-area').classList.remove('hidden');
+    document.getElementById('battle-select-waiting').classList.add('hidden');
+
+    showScreen('screen-battle-select');
+    renderBattleSelectionRound();
+}
+
+function renderBattleSelectionRound() {
+    clearBattleMedia();
+    battlePendingPick = null;
+
+    const total = battleRounds.length;
+    const round = battleRounds[battleSelectIndex];
+    if (!round) return;
+
+    document.getElementById('battle-round-progress').innerText = `Manche ${battleSelectIndex + 1} / ${total}`;
+    document.getElementById('battle-theme-badge').innerText = round.label;
+
+    const confirmBtn = document.getElementById('btn-battle-confirm-pick');
+    confirmBtn.disabled = true;
+    confirmBtn.innerText = (battleSelectIndex === total - 1) ? "Valider mon dernier choix" : "Valider mon choix";
+
+    const options = normalizeBattleArray(myRole === "p1" ? round.p1Options : round.p2Options);
+    const grid = document.getElementById('battle-options-grid');
+    grid.innerHTML = "";
+
+    options.forEach(song => {
+        const card = document.createElement('div');
+        card.className = "battle-card";
+
+        const badgeText = getOpEdBadgeText(song.title) || song.type;
+        card.innerHTML = `
+            <div class="card-type-badge">${badgeText}</div>
+            <img src="${song.image}" alt="${song.title}">
+            <span class="battle-card-title">${song.title}</span>
+            <button type="button" class="battle-preview-btn">▶ Écouter</button>
+        `;
+
+        card.addEventListener('click', (e) => {
+            if (e.target.closest('.battle-preview-btn')) return;
+            grid.querySelectorAll('.battle-card').forEach(c => c.classList.remove('selected'));
+            card.classList.add('selected');
+            battlePendingPick = sanitizeBattleSong(song);
+            confirmBtn.disabled = false;
+        });
+
+        card.querySelector('.battle-preview-btn').addEventListener('click', (e) => {
+            e.stopPropagation();
+            const wrap = document.getElementById('battle-preview-wrapper');
+            const titleEl = document.getElementById('battle-preview-title');
+            const box = document.getElementById('battle-preview-box');
+            wrap.classList.remove('hidden');
+            titleEl.innerText = `Aperçu : ${song.title}`;
+            renderBattleMedia(box, song.YoutubeId, true);
+        });
+
+        grid.appendChild(card);
+    });
+
+    preloadBattleRoundAssets(battleSelectIndex + 1);
+}
+
+function submitBattlePick() {
+    if (!battlePendingPick) return;
+
+    const currentIdx = battleSelectIndex;
+    const chosenSong = battlePendingPick;
+    const total = battleRounds.length;
+
+    battlePendingPick = null;
+    battleMyPicks[currentIdx] = chosenSong;
+    battleSelectIndex = currentIdx + 1;
+
+    const isDone = battleSelectIndex >= total;
+
+    if (isDone) {
+        clearBattleMedia();
+        renderMyBattlePicksList();
+        document.getElementById('battle-round-progress').innerText = `Terminé (${total} / ${total})`;
+        const themeBanner = document.querySelector('#screen-battle-select .battle-theme-banner');
+        if (themeBanner) themeBanner.classList.add('hidden');
+        document.getElementById('battle-select-active-area').classList.add('hidden');
+        document.getElementById('battle-select-waiting').classList.remove('hidden');
+    } else {
+        renderBattleSelectionRound();
+    }
+
+    const payload = {
+        [`battlePicks/${currentIdx}`]: chosenSong,
+        battleSelectCount: battleSelectIndex,
+        isBattleSelectionReady: isDone
+    };
+
+    update(ref(db, `rooms/${roomCode}/players/${myRole}`), payload)
+        .then(() => console.info(`[Battle] Choix ${battleSelectIndex}/${total} enregistré (${myRole}).`))
+        .catch(err => console.error("[Battle] Échec envoi choix Firebase :", err));
+}
+
+function startBattleJudgeScreen(room) {
+    battleRounds = normalizeBattleArray(room.battleRounds);
+    const oppRole = myRole === "p1" ? "p2" : "p1";
+    const oppData = room.players?.[oppRole] || {};
+    battleOpponentNameCache = oppData.name || "Adversaire";
+    battleOpponentPicksCache = normalizeBattleArray(oppData.battlePicks).filter(Boolean);
+
+    battleJudgeIndex = 0;
+    battleMyRatings = [];
+    clearBattleMedia();
+
+    const container = document.querySelector('.container');
+    if (container) container.classList.add('wide-battle');
+
+    document.getElementById('battle-judge-active-area').classList.remove('hidden');
+    document.getElementById('battle-judge-waiting').classList.add('hidden');
+    document.getElementById('battle-judge-opponent-name').innerText = `Choix de ${battleOpponentNameCache}`;
+
+    showScreen('screen-battle-judge');
+    renderBattleJudgeRound();
+}
+
+function openBattleRatingForEdit(targetIndex) {
+    if (targetIndex < 0 || targetIndex >= battleRounds.length) return;
+    battleJudgeIndex = targetIndex;
+    document.getElementById('battle-judge-waiting').classList.add('hidden');
+    document.getElementById('battle-judge-active-area').classList.remove('hidden');
+    renderBattleJudgeRound();
+
+    // Signale qu'on est en train d'éditer pour que la partie ne se termine pas en plein milieu
+    update(ref(db, `rooms/${roomCode}/players/${myRole}`), {
+        isBattleRatingReady: false
+    }).catch(() => {});
+}
+
+function renderBattleJudgeRound() {
+    const total = battleRounds.length;
+    const round = battleRounds[battleJudgeIndex];
+    const song = battleOpponentPicksCache[battleJudgeIndex];
+    if (!round || !song) {
+        console.warn("[Battle] Morceau introuvable à la manche", battleJudgeIndex);
+        return;
+    }
+    const existingNote = battleMyRatings[battleJudgeIndex];
+    const displayNote = (typeof existingNote === "number" && Number.isFinite(existingNote)) ? existingNote : 5;
+    document.getElementById('battle-rate-slider').value = String(displayNote);
+    document.getElementById('battle-rate-input').value = formatScore1(displayNote);
+
+    const prevBtn = document.getElementById('btn-battle-prev-rating');
+    if (prevBtn) prevBtn.disabled = (battleJudgeIndex <= 0);
+
+    document.getElementById('battle-judge-progress').innerText = `Notation ${battleJudgeIndex + 1} / ${total}`;
+    document.getElementById('battle-judge-theme').innerText = round.label;
+    document.getElementById('battle-judge-song-img').src = song.image || "";
+    document.getElementById('battle-judge-song-title').innerText = song.title || "Inconnu";
+    document.getElementById('battle-judge-song-badge').innerText = getOpEdBadgeText(song.title) || song.type || "";
+
+    const slider = document.getElementById('battle-rate-slider');
+    const input = document.getElementById('battle-rate-input');
+    slider.value = "5";
+    input.value = "5.0";
+
+    const btn = document.getElementById('btn-battle-submit-rating');
+    btn.innerText = (battleJudgeIndex === total - 1) ? "Valider et terminer la notation" : "Valider la note et passer au suivant ➡️";
+
+    renderBattleMedia(document.getElementById('battle-judge-media'), song.YoutubeId, false);
+}
+
+function submitBattleRating() {
+    const input = document.getElementById('battle-rate-input');
+    const raw = parseFloat(String(input.value).replace(',', '.'));
+    const clamped = Number.isFinite(raw) ? Math.min(10, Math.max(0, raw)) : 5;
+    const note = Math.round(clamped * 10) / 10;
+
+    const currentIdx = battleJudgeIndex;
+    battleMyRatings[currentIdx] = note;
+    const nextIdx = currentIdx + 1;
+    const total = battleRounds.length;
+    const ratedCount = battleMyRatings.filter(v => typeof v === "number" && Number.isFinite(v)).length;
+    const isDone = nextIdx >= total && ratedCount >= total;
+    const totalGiven = Math.round(battleMyRatings.reduce((acc, v) => acc + (Number(v) || 0), 0) * 10) / 10;
+
+    battleJudgeIndex = isDone ? total : nextIdx;
+
+    if (isDone) {
+        clearBattleMedia();
+        document.getElementById('battle-judge-active-area').classList.add('hidden');
+        document.getElementById('battle-judge-waiting').classList.remove('hidden');
+        renderMyBattleRatingsList();
+    } else {
+        renderBattleJudgeRound();
+    }
+
+    update(ref(db, `rooms/${roomCode}/players/${myRole}`), {
+        [`battleRatingsGiven/${currentIdx}`]: note,
+        battleRateCount: ratedCount,
+        battleTotalGiven: totalGiven,
+        isBattleRatingReady: isDone
+    })
+        .then(() => console.info(`[Battle] Note ${ratedCount}/${total} enregistrée (${myRole}).`))
+        .catch(err => console.error("[Battle] Échec envoi note Firebase :", err));
+}
+
+function endGameBattle(roomData) {
+    clearAllTimers();
+    stopAudio();
+    clearBattleMedia();
+    resetVideoVisibility();
+
+    const container = document.querySelector('.container');
+    if (container) container.classList.add('wide-battle', 'montage-active');
+
+    showScreen('screen-results');
+
+    document.getElementById('duel-summary-box')?.classList.add('hidden');
+    document.getElementById('trap-badge-container')?.classList.add('hidden');
+    document.querySelector('.final-scores')?.classList.add('hidden');
+    document.querySelector('.history-section')?.classList.add('hidden');
+    document.getElementById('battle-results-container')?.classList.remove('hidden');
+
+    const btnPlayAgain = document.getElementById('btn-play-again');
+    if (btnPlayAgain) { btnPlayAgain.disabled = false; btnPlayAgain.classList.remove('hidden'); }
+    const playAgainMsg = document.getElementById('play-again-msg');
+    if (playAgainMsg) playAgainMsg.classList.add('hidden');
+
+    const p1 = roomData.players?.p1 || {};
+    const p2 = roomData.players?.p2 || {};
+    const rounds = normalizeBattleArray(roomData.battleRounds);
+
+    const p1Picks = normalizeBattleArray(p1.battlePicks);
+    const p2Picks = normalizeBattleArray(p2.battlePicks);
+    const p1Rec = normalizeBattleArray(p2.battleRatingsGiven);
+    const p2Rec = normalizeBattleArray(p1.battleRatingsGiven);
+
+    const p1Penalty = Number(p1.battlePenalty) || (p1.battleRerollUsed ? BATTLE_REROLL_PENALTY : 0);
+    const p2Penalty = Number(p2.battlePenalty) || (p2.battleRerollUsed ? BATTLE_REROLL_PENALTY : 0);
+
+    let p1Wins = 0, p2Wins = 0, p1Best = -1, p2Best = -1;
+    let bestTrack = null, biggestGap = null;
+    let p1GivenSum = 0, p1GivenCount = 0, p2GivenSum = 0, p2GivenCount = 0;
+
+    rounds.forEach((round, i) => {
+        const n1 = Math.round((Number(p1Rec[i]) || 0) * 10) / 10;
+        const n2 = Math.round((Number(p2Rec[i]) || 0) * 10) / 10;
+        const s1 = p1Picks[i] || { title: "—", image: "", YoutubeId: "" };
+        const s2 = p2Picks[i] || { title: "—", image: "", YoutubeId: "" };
+
+        if (n1 > n2) p1Wins++;
+        else if (n2 > n1) p2Wins++;
+        if (n1 > p1Best) p1Best = n1;
+        if (n2 > p2Best) p2Best = n2;
+
+        p1GivenSum += n2; p1GivenCount++;
+        p2GivenSum += n1; p2GivenCount++;
+
+        if (!bestTrack || n1 > bestTrack.note) bestTrack = { song: s1, note: n1, owner: p1.name || "J1" };
+        if (n2 > bestTrack.note) bestTrack = { song: s2, note: n2, owner: p2.name || "J2" };
+
+        const gap = Math.round(Math.abs(n1 - n2) * 10) / 10;
+        if (!biggestGap || gap > biggestGap.gap) {
+            biggestGap = { gap, roundNum: i + 1, label: round.label, n1, n2 };
+        }
+    });
+
+    const p1Raw = Math.round(p1Rec.reduce((s, n) => s + (Number(n) || 0), 0) * 10) / 10;
+    const p2Raw = Math.round(p2Rec.reduce((s, n) => s + (Number(n) || 0), 0) * 10) / 10;
+    const p1Total = Math.max(0, Math.round((p1Raw - p1Penalty) * 10) / 10);
+    const p2Total = Math.max(0, Math.round((p2Raw - p2Penalty) * 10) / 10);
+    const maxTotal = rounds.length * 10;
+
+    // Départage : 1) Total net  2) Manches gagnées  3) Meilleure note unique
+    let winnerRole = "tie";
+    let tiebreakReason = "";
+    if (p1Total !== p2Total) {
+        winnerRole = p1Total > p2Total ? "p1" : "p2";
+    } else if (p1Wins !== p2Wins) {
+        winnerRole = p1Wins > p2Wins ? "p1" : "p2";
+        tiebreakReason = `Départage aux manches gagnées (🏆 ${p1Wins} vs ${p2Wins})`;
+    } else if (p1Best !== p2Best) {
+        winnerRole = p1Best > p2Best ? "p1" : "p2";
+        tiebreakReason = `Départage à la meilleure note (${formatScore1(p1Best)} vs ${formatScore1(p2Best)})`;
+    }
+
+    const winnerName = winnerRole === "p1" ? (p1.name || "Joueur 1") : winnerRole === "p2" ? (p2.name || "Joueur 2") : "";
+    const winnerEl = document.getElementById('winner-announcement');
+    if (winnerEl) {
+        if (winnerRole === "tie") {
+            winnerEl.innerHTML = `<h3 style="color:var(--warning, #f1c40f)">🤝 Égalité parfaite ! (${formatScore1(p1Total)} pts)</h3>`;
+        } else if (winnerRole === myRole) {
+            winnerEl.innerHTML = `<h3 style="color:var(--success)">🏆 Victoire ! (${formatScore1(p1Total)} vs ${formatScore1(p2Total)})</h3>`;
+        } else {
+            winnerEl.innerHTML = `<h3 style="color:var(--error)">Défaite... (${winnerName} gagne ${formatScore1(winnerRole === 'p1' ? p1Total : p2Total)} pts)</h3>`;
+        }
+    }
+
+    // Résumé global (affichable en cliquant sur "Détail des manches")
+    const totalSummaryEl = document.getElementById('battle-total-summary');
+    if (totalSummaryEl) {
+        totalSummaryEl.innerHTML = `
+            <div class="duel-stat-card">
+                <span class="duel-player-name">${p1.name || 'Joueur 1'}${myRole === 'p1' ? ' (Moi)' : ''}</span>
+                <span class="duel-score-val">${formatScore1(p1Total)} / ${maxTotal}</span>
+                <span style="font-size:0.75rem; color:#94a3b8;">🏆 ${p1Wins}${p1Penalty > 0 ? ` · Reroll -${formatScore1(p1Penalty)}` : ''}</span>
+            </div>
+            <div class="duel-vs">VS</div>
+            <div class="duel-stat-card">
+                <span class="duel-player-name">${p2.name || 'Joueur 2'}${myRole === 'p2' ? ' (Moi)' : ''}</span>
+                <span class="duel-score-val">${formatScore1(p2Total)} / ${maxTotal}</span>
+                <span style="font-size:0.75rem; color:#94a3b8;">🏆 ${p2Wins}${p2Penalty > 0 ? ` · Reroll -${formatScore1(p2Penalty)}` : ''}</span>
+            </div>
+        `;
+        totalSummaryEl.classList.add('hidden');
+    }
+
+    // Détail manche par manche
+    const roundsSummary = document.getElementById('battle-rounds-summary');
+    if (roundsSummary) {
+        roundsSummary.innerHTML = "";
+        rounds.forEach((round, i) => {
+            const s1 = p1Picks[i] || { title: "—", image: "", YoutubeId: "" };
+            const s2 = p2Picks[i] || { title: "—", image: "", YoutubeId: "" };
+            const n1 = Number(p1Rec[i] ?? 0);
+            const n2 = Number(p2Rec[i] ?? 0);
+
+            const card = document.createElement('div');
+            card.className = "battle-result-round";
+            card.innerHTML = `
+                <div class="battle-result-round-header">
+                    <span>Manche ${i + 1} / ${rounds.length}</span>
+                    <span>${round.label}</span>
+                </div>
+                <div class="battle-result-pair">
+                    <div class="battle-result-side ${n1 > n2 ? 'round-win' : ''}">
+                        <img src="${s1.image}" alt="">
+                        <div class="battle-result-meta">
+                            <span class="battle-result-player">${p1.name || 'J1'}</span>
+                            <span class="battle-result-title" title="${s1.title}">${s1.title}</span>
+                            <div class="battle-result-bottom">
+                                <span class="battle-result-score">${formatScore1(n1)} / 10</span>
+                                <button type="button" class="btn-replay btn-battle-rep-1">Lecture</button>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="battle-result-side ${n2 > n1 ? 'round-win' : ''}">
+                        <img src="${s2.image}" alt="">
+                        <div class="battle-result-meta">
+                            <span class="battle-result-player">${p2.name || 'J2'}</span>
+                            <span class="battle-result-title" title="${s2.title}">${s2.title}</span>
+                            <div class="battle-result-bottom">
+                                <span class="battle-result-score">${formatScore1(n2)} / 10</span>
+                                <button type="button" class="btn-replay btn-battle-rep-2">Lecture</button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            `;
+            card.querySelector('.btn-battle-rep-1').addEventListener('click', () => playHistoryVideo(s1.YoutubeId));
+            card.querySelector('.btn-battle-rep-2').addEventListener('click', () => playHistoryVideo(s2.YoutubeId));
+            roundsSummary.appendChild(card);
+        });
+        roundsSummary.classList.add('hidden');
+    }
+
+    // Distinctions automatiques
+    const p1AvgGiven = p1GivenCount ? Math.round((p1GivenSum / p1GivenCount) * 10) / 10 : 0;
+    const p2AvgGiven = p2GivenCount ? Math.round((p2GivenSum / p2GivenCount) * 10) / 10 : 0;
+    const strictLabel = p1AvgGiven === p2AvgGiven ? "Égalité" : (p1AvgGiven < p2AvgGiven ? (p1.name || "J1") : (p2.name || "J2"));
+    const genLabel = p1AvgGiven === p2AvgGiven ? "Égalité" : (p1AvgGiven > p2AvgGiven ? (p1.name || "J1") : (p2.name || "J2"));
+    const minAvg = Math.min(p1AvgGiven, p2AvgGiven);
+    const maxAvg = Math.max(p1AvgGiven, p2AvgGiven);
+
+    const awardsBox = document.getElementById('battle-awards-box');
+    if (awardsBox) {
+        awardsBox.classList.remove('hidden');
+        awardsBox.innerHTML = `
+            <div class="battle-award-card">
+                <span class="battle-award-label">🎵 Meilleur son du duel</span>
+                <span class="battle-award-value">${bestTrack ? bestTrack.song.title : '—'}</span>
+                <span class="battle-award-sub">${bestTrack ? `${formatScore1(bestTrack.note)} / 10 · choisi par ${bestTrack.owner}` : ''}</span>
+            </div>
+            <div class="battle-award-card">
+                <span class="battle-award-label">🧊 Juge le plus sévère</span>
+                <span class="battle-award-value">${strictLabel}</span>
+                <span class="battle-award-sub">Moyenne donnée : ${formatScore1(minAvg)} / 10</span>
+            </div>
+            <div class="battle-award-card">
+                <span class="battle-award-label">💖 Juge le plus généreux</span>
+                <span class="battle-award-value">${genLabel}</span>
+                <span class="battle-award-sub">Moyenne donnée : ${formatScore1(maxAvg)} / 10</span>
+            </div>
+            <div class="battle-award-card">
+                <span class="battle-award-label">⚡ Plus gros écart</span>
+                <span class="battle-award-value">${biggestGap ? `${formatScore1(biggestGap.gap)} pts (Manche ${biggestGap.roundNum})` : '—'}</span>
+                <span class="battle-award-sub">${biggestGap ? `${biggestGap.label} · ${formatScore1(biggestGap.n1)} vs ${formatScore1(biggestGap.n2)}` : ''}</span>
+            </div>
+        `;
+    }
+
+    // Hall of Fame (sauvegardé par p1 uniquement, affiché chez les 2)
+    saveTracksToHallOfFame(roomData).finally(() => loadBattleHallOfFame());
+
+    // Lancement SYNCHRONISÉ automatique du montage (sans bouton "Lancer")
+    stopBattleMontage();
+    initMontageSlotElements();
+    montageState.clips = buildMontageClips(roomData);
+    montageState.p1TotalFinal = p1Total;
+    montageState.p2TotalFinal = p2Total;
+    montageState.p1WinsFinal = p1Wins;
+    montageState.p2WinsFinal = p2Wins;
+    montageState.tiebreakReason = tiebreakReason;
+    montageState.winnerRole = winnerRole;
+    montageState.p1Penalty = p1Penalty;
+    montageState.p2Penalty = p2Penalty;
+
+    document.getElementById('montage-winner-overlay')?.classList.add('hidden');
+    if (montageState.clips.length > 0) updateMontageUI(0);
+
+    const startKey = String(roomData.battleMontage?.startAt || roomCode);
+    if (montageAutoLaunchedFor !== startKey) {
+        montageAutoLaunchedFor = startKey;
+        const startAt = Number(roomData.battleMontage?.startAt) || (Date.now() + 2000);
+        const cdOverlay = document.getElementById('montage-countdown-overlay');
+        const cdText = document.getElementById('montage-countdown-text');
+        if (cdOverlay) cdOverlay.classList.remove('hidden');
+
+        // Préchargement immédiat pendant le compte à rebours
+        preloadClipInSlot(0, 0, MONTAGE_SEG1_START, false);
+        preloadClipInSlot(1, 0, MONTAGE_SEG2_START, false);
+        if (montageState.clips.length > 1) preloadClipInSlot(2, 1, MONTAGE_SEG1_START, false);
+
+        const updateCd = () => {
+            const remMs = startAt - Date.now();
+            if (remMs <= 0) {
+                clearInterval(montageCountdownInterval);
+                montageCountdownInterval = null;
+                if (cdOverlay) cdOverlay.classList.add('hidden');
+                startBattleMontageFrom(0);
+            } else if (cdText) {
+                cdText.innerText = String(Math.ceil(remMs / 1000));
+            }
+        };
+        updateCd();
+        montageCountdownInterval = setInterval(updateCd, 150);
+    }
+}
+
+// =====================================================================
+// --- MOTEUR DE MONTAGE 3 LECTEURS (55s+8s / 70s+5s / FONDU FLUIDE) ---
+// =====================================================================
+const MONTAGE_SEG1_START = 55;     // 55 s
+const MONTAGE_SEG1_MS = 8000;      // 8 s pleines (55 s → 1 min 03)
+const MONTAGE_SEG2_START = 70;     // 1 min 10 (70 s)
+const MONTAGE_SEG2_FADE_MS = 500;  // +0,5 s de fondu ajouté entre 1 min 03 et 1 min 10
+const MONTAGE_SEG2_MS = 5000;      // 5 s après le fondu
+const MONTAGE_CROSSFADE_MS = 1000; // Fondu 1 s vers le clip suivant
+const MONTAGE_SEG2_END_MS = MONTAGE_SEG1_MS + MONTAGE_SEG2_FADE_MS; // 8500 ms
+const MONTAGE_TOTAL_MS = MONTAGE_SEG2_END_MS + MONTAGE_SEG2_MS;     // 13500 ms
+const MONTAGE_BUFFER_TIMEOUT_MS = 6000;
+
+function createEmptyMontageSlot() {
+    return {
+        el: null,
+        yt: null,
+        ytReady: false,
+        vid: null,
+        vidWired: false,
+        kind: null,
+        clipIdx: -1,
+        targetStart: MONTAGE_SEG1_START,
+        hasLoaded: false,       // Vrai dès que le média a été chargé (ne rappelle plus loadVideoById à la reprise !)
+        preloading: false,
+        preloaded: false,
+        isPlaying: false,
+        isBuffering: false,
+        isSeeking: false,
+        ended: false,
+        hasError: false,
+        forcePauseOnce: false,  // Uniquement si Pause cliqué pendant un chargement actif
+        forcePauseTimer: null,
+        echoGuardUntil: 0,      // Ignore l'écho de nos propres appels pause()/play()
+        _token: ""
+    };
+}
+
+const montageState = {
+    runId: 0,
+    rafId: null,
+    clips: [],
+    p1Name: "Joueur 1",
+    p2Name: "Joueur 2",
+    p1TotalFinal: 0,
+    p2TotalFinal: 0,
+    p1WinsFinal: 0,
+    p2WinsFinal: 0,
+    maxTotal: 0,
+    tiebreakReason: "",
+    winnerRole: "tie",
+    p1Penalty: 0,
+    p2Penalty: 0,
+    curSlot: 0,
+    curSeg2Slot: 1,
+    nextSeg1Slot: 2,
+    nextSeg2Slot: -1,
+    currentClipIdx: 0,
+    isPlaying: false,
+    isPaused: false,
+    slots: [createEmptyMontageSlot(), createEmptyMontageSlot(), createEmptyMontageSlot()],
+    ytInitPromise: null,
+    clipElapsedMs: 0,
+    lastFrameTs: 0,
+    bufferStallMs: 0,
+    seg2FadeStarted: false,
+    jumpedToSeg2: false,
+    crossfadeStarted: false,
+    preloadStage: 0 // Préchargement échelonné pour ne pas saturer la bande passante
+};
+
+function getMontageBaseVol() {
+    return Math.min(1, Math.max(0, typeof globalVolume === "number" ? globalVolume : 1));
+}
+
+function setBufferingBadge(visible) {
+    const badge = document.getElementById('montage-buffering-badge');
+    if (badge) badge.classList.toggle('hidden', !visible);
+}
+
+function clearForcePauseFlag(slot) {
+    slot.forcePauseOnce = false;
+    if (slot.forcePauseTimer) {
+        clearTimeout(slot.forcePauseTimer);
+        slot.forcePauseTimer = null;
+    }
+}
+
+function getDisplayedSlots() {
+    if (!montageState.isPlaying) return [];
+    const list = [montageState.curSlot];
+    if (montageState.seg2FadeStarted && montageState.curSeg2Slot >= 0) list.push(montageState.curSeg2Slot);
+    if (montageState.crossfadeStarted && montageState.nextSeg1Slot >= 0) list.push(montageState.nextSeg1Slot);
+    return [...new Set(list)];
+}
+
+function isSlotCurrentlyDisplayed(slotIdx) {
+    return getDisplayedSlots().includes(slotIdx);
+}
+
+function updateActiveSlotPointerEvents() {
+    let clickableIdx = montageState.curSlot;
+    if (montageState.crossfadeStarted && montageState.nextSeg1Slot >= 0) clickableIdx = montageState.nextSeg1Slot;
+    else if (montageState.seg2FadeStarted && montageState.curSeg2Slot >= 0) clickableIdx = montageState.curSeg2Slot;
+
+    for (let i = 0; i < 3; i++) {
+        const el = montageState.slots[i]?.el;
+        if (el) el.classList.toggle('is-active', montageState.isPlaying && i === clickableIdx);
+    }
+}
+
+// Met simplement l'UI et l'état global en pause/lecture sans lutter contre le lecteur qui vient de changer
+function syncMontageUIPaused(paused, originSlotIdx = -1) {
+    if (!montageState.isPlaying) return;
+    montageState.isPaused = Boolean(paused);
+
+    const ppBtn = document.getElementById('btn-montage-play-pause');
+    if (ppBtn) ppBtn.innerText = montageState.isPaused ? "▶ Reprendre" : "⏸ Pause";
+
+    if (montageState.isPaused) setBufferingBadge(false);
+
+    // Synchronise les autres slots éventuellement en cours de fondu
+    for (const idx of getDisplayedSlots()) {
+        if (idx === originSlotIdx) continue;
+        if (montageState.isPaused) pauseSlot(idx, false);
+        else resumeSlot(idx);
+    }
+}
+
+// Appelé par notre bouton Pause/Reprendre
+function setMontagePaused(paused) {
+    if (!montageState.isPlaying) return;
+    montageState.isPaused = Boolean(paused);
+
+    const ppBtn = document.getElementById('btn-montage-play-pause');
+    if (ppBtn) ppBtn.innerText = montageState.isPaused ? "▶ Reprendre" : "⏸ Pause";
+
+    if (montageState.isPaused) {
+        setBufferingBadge(false);
+        for (const idx of getDisplayedSlots()) {
+            pauseSlot(idx, true);
+        }
+    } else {
+        for (const idx of getDisplayedSlots()) {
+            resumeSlot(idx);
+        }
+    }
+}
+
+function initMontageSlotElements() {
+    for (let i = 0; i < 3; i++) {
+        const slot = montageState.slots[i];
+        slot.el = document.getElementById(`montage-slot-${i}`);
+        slot.vid = document.getElementById(`montage-vid-${i}`);
+
+        if (slot.vid && !slot.vidWired) {
+            slot.vidWired = true;
+            slot.vid.addEventListener('playing', () => {
+                if (slot.preloading) return;
+                if (slot.forcePauseOnce) {
+                    clearForcePauseFlag(slot);
+                    slot.echoGuardUntil = performance.now() + 500;
+                    slot.vid.pause();
+                    return;
+                }
+                slot.isPlaying = true;
+                slot.isBuffering = false;
+                slot.isSeeking = false;
+                if (isSlotCurrentlyDisplayed(i) && montageState.isPaused && performance.now() > slot.echoGuardUntil) {
+                    syncMontageUIPaused(false, i);
+                }
+            });
+            slot.vid.addEventListener('play', () => {
+                if (slot.preloading || slot.forcePauseOnce) return;
+                if (!isSlotCurrentlyDisplayed(i) || performance.now() <= slot.echoGuardUntil) return;
+                if (montageState.isPaused) syncMontageUIPaused(false, i);
+            });
+            slot.vid.addEventListener('pause', () => {
+                slot.isPlaying = false;
+                if (slot.preloading || slot.vid.ended) return;
+                if (!isSlotCurrentlyDisplayed(i) || performance.now() <= slot.echoGuardUntil) return;
+                if (!montageState.isPaused) syncMontageUIPaused(true, i);
+            });
+            slot.vid.addEventListener('waiting', () => {
+                if (!slot.preloading) { slot.isBuffering = true; slot.isPlaying = false; }
+            });
+            slot.vid.addEventListener('stalled', () => {
+                if (!slot.preloading) slot.isBuffering = true;
+            });
+            slot.vid.addEventListener('seeking', () => {
+                slot.isSeeking = true;
+                if (!slot.preloading) slot.isBuffering = true;
+            });
+            slot.vid.addEventListener('seeked', () => {
+                slot.isSeeking = false;
+                if (slot.vid.readyState >= 3) slot.isBuffering = false;
+            });
+            slot.vid.addEventListener('canplay', () => {
+                if (!slot.isSeeking) slot.isBuffering = false;
+            });
+            slot.vid.addEventListener('ended', () => {
+                slot.ended = true;
+                slot.isBuffering = false;
+                slot.isPlaying = false;
+            });
+            slot.vid.addEventListener('error', () => {
+                if (slot.kind === "direct") {
+                    slot.hasError = true;
+                    slot.isBuffering = false;
+                }
+            });
+        }
+    }
+}
+
+function ensureMontageYTPlayers() {
+    if (montageState.ytInitPromise) return montageState.ytInitPromise;
+    if (!window.YT || !window.YT.Player) return Promise.resolve(false);
+
+    montageState.ytInitPromise = new Promise((resolve) => {
+        let readyCount = 0;
+        const markReady = () => {
+            readyCount++;
+            if (readyCount >= 3) resolve(true);
+        };
+
+        for (let i = 0; i < 3; i++) {
+            const slot = montageState.slots[i];
+            if (slot.yt) { markReady(); continue; }
+            slot.yt = new YT.Player(`montage-yt-${i}`, {
+                host: 'https://www.youtube-nocookie.com',
+                width: '100%',
+                height: '100%',
+                videoId: '',
+                playerVars: {
+                    autoplay: 0,
+                    controls: 1,
+                    disablekb: 1,
+                    fs: 0,
+                    modestbranding: 1,
+                    rel: 0,
+                    iv_load_policy: 3,
+                    playsinline: 1,
+                    origin: window.location.origin
+                },
+                events: {
+                    onReady: () => {
+                        slot.ytReady = true;
+                        markReady();
+                    },
+                    onStateChange: (e) => {
+                        if (slot.kind !== "yt") return;
+
+                        // 1. Préchargement silencieux : PAUSE directe (sans seekTo qui vidait le tampon !)
+                        if (slot.preloading) {
+                            if (e.data === YT.PlayerState.PLAYING) {
+                                slot.preloading = false;
+                                slot.preloaded = true;
+                                slot.isPlaying = false;
+                                slot.isBuffering = false;
+                                slot.echoGuardUntil = performance.now() + 600;
+                                try { slot.yt.pauseVideo(); } catch (_) {}
+                            }
+                            return;
+                        }
+
+                        if (e.data === YT.PlayerState.PLAYING) {
+                            // Uniquement si le bouton Pause a été pressé pendant un chargement actif
+                            if (slot.forcePauseOnce) {
+                                clearForcePauseFlag(slot);
+                                slot.echoGuardUntil = performance.now() + 600;
+                                try { slot.yt.pauseVideo(); } catch (_) {}
+                                return;
+                            }
+                            slot.isPlaying = true;
+                            slot.isBuffering = false;
+                            // Clic Play direct de l'utilisateur dans l'iframe YouTube → met le bouton à jour !
+                            if (isSlotCurrentlyDisplayed(i) && montageState.isPaused && performance.now() > slot.echoGuardUntil) {
+                                syncMontageUIPaused(false, i);
+                            }
+                        } else if (e.data === YT.PlayerState.PAUSED) {
+                            slot.isPlaying = false;
+                            clearForcePauseFlag(slot);
+                            // Clic Pause direct de l'utilisateur dans l'iframe YouTube → met le bouton à jour !
+                            if (isSlotCurrentlyDisplayed(i) && !montageState.isPaused && performance.now() > slot.echoGuardUntil) {
+                                syncMontageUIPaused(true, i);
+                            }
+                        } else if (
+                            e.data === YT.PlayerState.BUFFERING ||
+                            e.data === YT.PlayerState.UNSTARTED ||
+                            e.data === YT.PlayerState.CUED
+                        ) {
+                            slot.isPlaying = false;
+                            slot.isBuffering = true;
+                        } else if (e.data === YT.PlayerState.ENDED) {
+                            slot.ended = true;
+                            slot.isPlaying = false;
+                            slot.isBuffering = false;
+                        }
+                    },
+                    onError: () => {
+                        if (slot.kind === "yt") {
+                            slot.hasError = true;
+                            slot.preloading = false;
+                            clearForcePauseFlag(slot);
+                            slot.isBuffering = false;
+                        }
+                    }
+                }
+            });
+        }
+        setTimeout(() => resolve(true), 4500);
+    });
+
+    return montageState.ytInitPromise;
+}
+
+function isSlotActivelyPlaying(slotIdx) {
+    const slot = montageState.slots[slotIdx];
+    if (!slot || !slot.kind || slot.hasError || slot.ended) return true;
+    if (slot.kind === "direct") {
+        return Boolean(slot.vid && !slot.vid.paused && slot.vid.readyState >= 3 && !slot.isSeeking && !slot.isBuffering);
+    }
+    if (slot.kind === "yt") {
+        return Boolean(slot.ytReady && slot.isPlaying && !slot.isBuffering);
+    }
+    return true;
+}
+
+function setSlotOpacity(slotIdx, opacity) {
+    const slot = montageState.slots[slotIdx];
+    if (!slot?.el) return;
+    slot.el.style.opacity = String(Math.min(1, Math.max(0, opacity)));
+}
+
+function setSlotZIndex(slotIdx, z) {
+    const slot = montageState.slots[slotIdx];
+    if (!slot?.el) return;
+    slot.el.style.zIndex = String(z);
+}
+
+function setSlotVolume(slotIdx, normVol) {
+    const slot = montageState.slots[slotIdx];
+    if (!slot) return;
+    const v = Math.min(1, Math.max(0, normVol)) * getMontageBaseVol();
+
+    if (slot.kind === "direct" && slot.vid) {
+        slot.vid.muted = (v <= 0.001);
+        slot.vid.volume = v;
+    } else if (slot.kind === "yt" && slot.yt && slot.ytReady) {
+        try {
+            if (v <= 0.001) {
+                slot.yt.mute();
+            } else {
+                slot.yt.unMute();
+                slot.yt.setVolume(Math.round(v * 100));
+            }
+        } catch (_) {}
+    }
+}
+
+function pauseSlot(slotIdx, allowForceIfLoading = false) {
+    const slot = montageState.slots[slotIdx];
+    if (!slot) return;
+    slot.preloading = false;
+    slot.echoGuardUntil = performance.now() + 500;
+    clearForcePauseFlag(slot);
+
+    // Si le lecteur est encore en chargement/démarrage, on s'assure qu'il se mettra en pause dès PLAYING (expire après 1.5s)
+    if (allowForceIfLoading && (slot.isBuffering || !slot.isPlaying)) {
+        slot.forcePauseOnce = true;
+        slot.forcePauseTimer = setTimeout(() => clearForcePauseFlag(slot), 1500);
+    }
+    slot.isPlaying = false;
+    if (slot.vid) { try { slot.vid.pause(); } catch (_) {} }
+    if (slot.yt && slot.ytReady) { try { slot.yt.pauseVideo(); } catch (_) {} }
+}
+
+function hideUnusedLayer(slotIdx, activeKind) {
+    const slot = montageState.slots[slotIdx];
+    const ytDiv = document.getElementById(`montage-yt-${slotIdx}`);
+    if (activeKind === "direct") {
+        if (slot.vid) slot.vid.style.display = "block";
+        if (ytDiv) ytDiv.style.display = "none";
+        if (slot.yt && slot.ytReady) { try { slot.yt.pauseVideo(); } catch (_) {} }
+    } else {
+        if (slot.vid) { slot.vid.style.display = "none"; try { slot.vid.pause(); } catch (_) {} }
+        if (ytDiv) ytDiv.style.display = "block";
+    }
+}
+
+function computeDirectStartTime(duration, wantedStart) {
+    if (!Number.isFinite(duration) || duration <= 0) return wantedStart;
+    if (wantedStart >= MONTAGE_SEG2_START) {
+        return duration < 76 ? Math.max(0, duration - 6) : MONTAGE_SEG2_START;
+    }
+    return duration < 64 ? Math.max(0, duration - 14) : MONTAGE_SEG1_START;
+}
+
+async function preloadClipInSlot(slotIdx, clipIdx, startSec = MONTAGE_SEG1_START, startAtPlay = false) {
+    if (slotIdx < 0 || slotIdx > 2) return;
+    const myRun = montageState.runId;
+    const clip = montageState.clips[clipIdx];
+    const slot = montageState.slots[slotIdx];
+    if (!clip || !slot) return;
+
+    const reqToken = `${clipIdx}@${startSec}`;
+    clearForcePauseFlag(slot);
+    slot.clipIdx = clipIdx;
+    slot.targetStart = startSec;
+    slot.hasLoaded = false;
+    slot.preloaded = false;
+    slot.preloading = !startAtPlay;
+    slot.isPlaying = false;
+    slot.isBuffering = true;
+    slot.isSeeking = false;
+    slot.ended = false;
+    slot.hasError = false;
+    slot._token = reqToken;
+
+    const src = clip.song.YoutubeId || "";
+    if (!src) {
+        slot.kind = null;
+        slot.hasError = true;
+        slot.isBuffering = false;
+        return;
+    }
+
+    if (isDirectVideoUrl(src)) {
+        slot.kind = "direct";
+        hideUnusedLayer(slotIdx, "direct");
+        const directUrl = await getDirectVideoUrl(src);
+        if (myRun !== montageState.runId || slot._token !== reqToken) return;
+        if (!directUrl || !slot.vid) {
+            slot.hasError = true;
+            slot.isBuffering = false;
+            return;
+        }
+
+        slot.vid.muted = !startAtPlay;
+        slot.vid.volume = startAtPlay ? getMontageBaseVol() : 0;
+
+        await new Promise((res) => {
+            const finish = () => {
+                if (slot._token !== reqToken) return res();
+                const safeTime = computeDirectStartTime(slot.vid.duration, startSec);
+                try { slot.vid.currentTime = safeTime; } catch (_) {}
+                slot.hasLoaded = true;
+                slot.preloaded = true;
+                slot.isBuffering = startAtPlay;
+                res();
+            };
+            if (slot.vid.src === directUrl && slot.vid.readyState >= 1) {
+                finish();
+                return;
+            }
+            slot.vid.addEventListener('loadedmetadata', finish, { once: true });
+            slot.vid.src = directUrl;
+            slot.vid.load();
+            setTimeout(res, 3000);
+        });
+
+        if (myRun !== montageState.runId || slot._token !== reqToken) return;
+        if (startAtPlay) {
+            slot.preloading = false;
+            if (!montageState.isPaused) {
+                slot.echoGuardUntil = performance.now() + 500;
+                slot.vid.play().catch(() => {
+                    slot.vid.muted = true;
+                    document.getElementById('btn-montage-unmute')?.classList.remove('hidden');
+                    slot.vid.play().catch(() => {});
+                });
+            }
+        }
+    } else {
+        slot.kind = "yt";
+        hideUnusedLayer(slotIdx, "yt");
+        await ensureMontageYTPlayers();
+        if (myRun !== montageState.runId || slot._token !== reqToken) return;
+        if (!slot.yt || !slot.ytReady) {
+            slot.hasError = true;
+            slot.isBuffering = false;
+            return;
+        }
+
+        try {
+            slot.hasLoaded = true;
+            if (startAtPlay) {
+                slot.preloading = false;
+                slot.isBuffering = true;
+                slot.echoGuardUntil = performance.now() + 600;
+                slot.yt.unMute();
+                slot.yt.setVolume(Math.round(getMontageBaseVol() * 100));
+                slot.yt.loadVideoById({ videoId: src, startSeconds: startSec });
+                if (montageState.isPaused) {
+                    slot.forcePauseOnce = true;
+                    slot.forcePauseTimer = setTimeout(() => clearForcePauseFlag(slot), 1500);
+                } else {
+                    slot.yt.playVideo();
+                }
+            } else {
+                // Préchargement silencieux exact (55 s ou 70 s) → sera mis en pause dès PLAYING sans seekTo
+                slot.preloading = true;
+                slot.isBuffering = false;
+                slot.yt.mute();
+                slot.yt.loadVideoById({ videoId: src, startSeconds: startSec });
+            }
+        } catch (_) {
+            slot.hasError = true;
+            slot.isBuffering = false;
+        }
+    }
+}
+
+function resumeSlot(slotIdx) {
+    if (slotIdx < 0 || slotIdx > 2) return;
+    const slot = montageState.slots[slotIdx];
+    const clip = montageState.clips[slot?.clipIdx];
+    if (!slot || !clip || slot.hasError) return;
+
+    slot.preloading = false;
+    clearForcePauseFlag(slot);
+    slot.echoGuardUntil = performance.now() + 500;
+
+    if (slot.kind === "direct" && slot.vid) {
+        slot.vid.play().catch(() => {});
+    } else if (slot.kind === "yt" && slot.yt && slot.ytReady) {
+        try {
+            // NE recharge JAMAIS si le clip a déjà été chargé : reprend à la seconde exacte !
+            if (!slot.hasLoaded) {
+                slot.hasLoaded = true;
+                slot.yt.loadVideoById({ videoId: clip.song.YoutubeId, startSeconds: slot.targetStart });
+            }
+            slot.yt.playVideo();
+        } catch (_) {}
+    }
+}
+
+function updateMontageUI(clipIdx) {
+    const clip = montageState.clips[clipIdx];
+    if (!clip) return;
+
+    document.getElementById('montage-duel-badge').innerText =
+        `⚔️ DUEL ${clip.roundIndex + 1} / ${clip.totalRounds} — ${clip.playerName}`;
+    document.getElementById('montage-round-theme').innerText = clip.themeLabel;
+
+    const badge = getOpEdBadgeText(clip.song.title) || clip.song.type || "";
+    document.getElementById('montage-clip-title').innerText =
+        `${clip.song.title}${badge ? ` (${badge})` : ""}`;
+    document.getElementById('montage-clip-note').innerText = `NOTE : ${formatScore1(clip.note)}`;
+
+    document.getElementById('montage-p1-card').classList.toggle('active', clip.role === "p1");
+    document.getElementById('montage-p2-card').classList.toggle('active', clip.role === "p2");
+
+    document.getElementById('montage-p1-name').innerText = montageState.p1Name;
+    document.getElementById('montage-p2-name').innerText = montageState.p2Name;
+
+    if (clip.p1Img) document.getElementById('montage-p1-img').src = clip.p1Img;
+    if (clip.p2Img) document.getElementById('montage-p2-img').src = clip.p2Img;
+
+    document.getElementById('montage-p1-score').innerText = clip.p1ScoreDisplay;
+    document.getElementById('montage-p2-score').innerText = clip.p2ScoreDisplay;
+
+    document.getElementById('montage-p1-stats').innerText =
+        `🏆 ${clip.p1Wins} | ${formatScore1(clip.p1Cumul)} pts`;
+    document.getElementById('montage-p2-stats').innerText =
+        `🏆 ${clip.p2Wins} | ${formatScore1(clip.p2Cumul)} pts`;
+}
+
+function buildMontageClips(roomData) {
+    const p1 = roomData.players?.p1 || {};
+    const p2 = roomData.players?.p2 || {};
+    const rounds = normalizeBattleArray(roomData.battleRounds);
+    const p1Picks = normalizeBattleArray(p1.battlePicks);
+    const p2Picks = normalizeBattleArray(p2.battlePicks);
+    const p1Rec = normalizeBattleArray(p2.battleRatingsGiven);
+    const p2Rec = normalizeBattleArray(p1.battleRatingsGiven);
+
+    const clips = [];
+    let p1Cumul = 0, p2Cumul = 0, p1Wins = 0, p2Wins = 0;
+
+    rounds.forEach((round, i) => {
+        const s1 = p1Picks[i] || { title: "—", image: "", YoutubeId: "", type: "" };
+        const s2 = p2Picks[i] || { title: "—", image: "", YoutubeId: "", type: "" };
+        const n1 = Math.round((Number(p1Rec[i]) || 0) * 10) / 10;
+        const n2 = Math.round((Number(p2Rec[i]) || 0) * 10) / 10;
+
+        p1Cumul = Math.round((p1Cumul + n1) * 10) / 10;
+        clips.push({
+            roundIndex: i,
+            totalRounds: rounds.length,
+            themeLabel: round.label,
+            role: "p1",
+            playerName: p1.name || "Joueur 1",
+            song: s1,
+            note: n1,
+            p1Img: s1.image || "",
+            p2Img: i > 0 ? (p2Picks[i - 1]?.image || s2.image || "") : (s2.image || ""),
+            p1ScoreDisplay: formatScore1(n1),
+            p2ScoreDisplay: "???",
+            p1Cumul,
+            p2Cumul,
+            p1Wins,
+            p2Wins
+        });
+
+        p2Cumul = Math.round((p2Cumul + n2) * 10) / 10;
+        if (n1 > n2) p1Wins++;
+        else if (n2 > n1) p2Wins++;
+
+        clips.push({
+            roundIndex: i,
+            totalRounds: rounds.length,
+            themeLabel: round.label,
+            role: "p2",
+            playerName: p2.name || "Joueur 2",
+            song: s2,
+            note: n2,
+            p1Img: s1.image || "",
+            p2Img: s2.image || "",
+            p1ScoreDisplay: formatScore1(n1),
+            p2ScoreDisplay: formatScore1(n2),
+            p1Cumul,
+            p2Cumul,
+            p1Wins,
+            p2Wins
+        });
+    });
+
+    montageState.p1Name = p1.name || "Joueur 1";
+    montageState.p2Name = p2.name || "Joueur 2";
+    montageState.p1TotalFinal = p1Cumul;
+    montageState.p2TotalFinal = p2Cumul;
+    montageState.p1WinsFinal = p1Wins;
+    montageState.p2WinsFinal = p2Wins;
+    montageState.maxTotal = rounds.length * 10;
+    return clips;
+}
+
+function stopBattleMontage() {
+    montageState.runId++;
+    montageState.isPlaying = false;
+    montageState.isPaused = false;
+    montageState.seg2FadeStarted = false;
+    montageState.jumpedToSeg2 = false;
+    montageState.crossfadeStarted = false;
+    montageState.bufferStallMs = 0;
+    if (montageState.rafId) {
+        cancelAnimationFrame(montageState.rafId);
+        montageState.rafId = null;
+    }
+    for (let i = 0; i < 3; i++) {
+        clearForcePauseFlag(montageState.slots[i]);
+        pauseSlot(i, false);
+        setSlotOpacity(i, 0);
+        setSlotZIndex(i, 1);
+    }
+    updateActiveSlotPointerEvents();
+    setBufferingBadge(false);
+    const fill = document.getElementById('montage-progress-fill');
+    if (fill) fill.style.width = "0%";
+}
+
+function startMontageLoop(myRun) {
+    montageState.lastFrameTs = performance.now();
+    const progressFill = document.getElementById('montage-progress-fill');
+
+    const tick = (now) => {
+        if (myRun !== montageState.runId || !montageState.isPlaying) return;
+
+        const dt = Math.min(200, Math.max(0, now - montageState.lastFrameTs));
+        montageState.lastFrameTs = now;
+
+        if (montageState.isPaused) {
+            setBufferingBadge(false);
+            montageState.rafId = requestAnimationFrame(tick);
+            return;
+        }
+
+        const cur = montageState.curSlot;
+        const seg2Slot = montageState.curSeg2Slot;
+        const incoming = montageState.nextSeg1Slot;
+        const nextClipIdx = montageState.currentClipIdx + 1;
+        const hasNext = nextClipIdx < montageState.clips.length;
+
+        // Préchargement ÉCHELONNÉ : laisse toute la bande passante au lecteur actif d'abord !
+        if (montageState.preloadStage === 0 && (isSlotActivelyPlaying(cur) || montageState.clipElapsedMs > 1200)) {
+            montageState.preloadStage = 1;
+            preloadClipInSlot(seg2Slot, montageState.currentClipIdx, MONTAGE_SEG2_START, false);
+        } else if (
+            montageState.preloadStage === 1 &&
+            hasNext &&
+            (montageState.slots[seg2Slot]?.preloaded || montageState.clipElapsedMs > 3000)
+        ) {
+            montageState.preloadStage = 2;
+            preloadClipInSlot(incoming, nextClipIdx, MONTAGE_SEG1_START, false);
+        }
+
+        // Gel du chrono et de la barre bleue tant que le lecteur affiché charge
+        const curReady = isSlotActivelyPlaying(cur);
+        const incomingReady = !montageState.crossfadeStarted || !hasNext || isSlotActivelyPlaying(incoming);
+
+        if (!curReady || !incomingReady) {
+            montageState.bufferStallMs += dt;
+            setBufferingBadge(true);
+            if (montageState.bufferStallMs < MONTAGE_BUFFER_TIMEOUT_MS) {
+                montageState.rafId = requestAnimationFrame(tick);
+                return;
+            }
+        } else {
+            montageState.bufferStallMs = 0;
+            setBufferingBadge(false);
+        }
+
+        montageState.clipElapsedMs += dt;
+        const t = montageState.clipElapsedMs;
+
+        if (progressFill) {
+            progressFill.style.width = `${Math.min(100, (t / MONTAGE_TOTAL_MS) * 100)}%`;
+        }
+
+        // 1A. Micro-fondu fluide de 400 ms vers le lecteur 70 s (1 min 10)
+        // 1A. Fondu ajouté de 0,5 s (8,0 s → 8,5 s) sans manger les 8 s de la 1re partie
+        if (!montageState.jumpedToSeg2 && t >= MONTAGE_SEG1_MS) {
+            if (!montageState.seg2FadeStarted) {
+                montageState.seg2FadeStarted = true;
+                setSlotZIndex(seg2Slot, 3);
+                setSlotZIndex(cur, 2);
+                setSlotVolume(seg2Slot, 0);
+                resumeSlot(seg2Slot);
+                updateActiveSlotPointerEvents();
+            }
+            const p = Math.min(1, (t - MONTAGE_SEG1_MS) / MONTAGE_SEG2_FADE_MS);
+            if (isSlotActivelyPlaying(seg2Slot) || montageState.bufferStallMs >= 800) {
+                setSlotOpacity(cur, 1 - p);
+                setSlotOpacity(seg2Slot, p);
+                setSlotVolume(cur, Math.cos(p * Math.PI * 0.5));
+                setSlotVolume(seg2Slot, Math.sin(p * Math.PI * 0.5));
+            }
+        }
+
+        // 1B. Fin du fondu ajouté (8,5 s) : bascule complète vers 1 min 10 & précharge 70 s du clip suivant
+        if (!montageState.jumpedToSeg2 && t >= MONTAGE_SEG2_END_MS) {
+            montageState.jumpedToSeg2 = true;
+            montageState.seg2FadeStarted = false;
+            const freedSlot = cur;
+
+            montageState.curSlot = seg2Slot;
+            montageState.nextSeg2Slot = freedSlot;
+
+            pauseSlot(freedSlot, false);
+            setSlotOpacity(freedSlot, 0);
+            setSlotVolume(freedSlot, 0);
+            setSlotZIndex(freedSlot, 1);
+
+            setSlotZIndex(seg2Slot, 2);
+            setSlotOpacity(seg2Slot, 1);
+            setSlotVolume(seg2Slot, 1);
+            updateActiveSlotPointerEvents();
+            montageState.bufferStallMs = 0;
+
+            if (hasNext) {
+                preloadClipInSlot(freedSlot, nextClipIdx, MONTAGE_SEG2_START, false);
+            }
+        }
+
+        // 2. Dernière seconde (12 s → 13 s) : fondu vidéo + audio (equal-power) vers le clip suivant à 55 s
+        if (t >= MONTAGE_TOTAL_MS - MONTAGE_CROSSFADE_MS) {
+            const p = Math.min(1, (t - (MONTAGE_TOTAL_MS - MONTAGE_CROSSFADE_MS)) / MONTAGE_CROSSFADE_MS);
+            const fadeOutVol = Math.cos(p * Math.PI * 0.5);
+            const fadeInVol = Math.sin(p * Math.PI * 0.5);
+
+            if (hasNext) {
+                if (!montageState.crossfadeStarted) {
+                    montageState.crossfadeStarted = true;
+                    setSlotZIndex(incoming, 3);
+                    setSlotZIndex(montageState.curSlot, 2);
+                    setSlotVolume(incoming, 0);
+                    resumeSlot(incoming);
+                    updateActiveSlotPointerEvents();
+                    updateMontageUI(nextClipIdx);
+                }
+                setSlotOpacity(montageState.curSlot, 1 - p);
+                setSlotOpacity(incoming, p);
+                setSlotVolume(montageState.curSlot, fadeOutVol);
+                setSlotVolume(incoming, fadeInVol);
+            } else {
+                setSlotOpacity(montageState.curSlot, 1 - p);
+                setSlotVolume(montageState.curSlot, fadeOutVol);
+            }
+        }
+
+        // 3. Fin du clip (13 s) : rotation des 3 rôles !
+        if (t >= MONTAGE_TOTAL_MS) {
+            if (!hasNext) {
+                showMontageWinner();
+                return;
+            }
+            const finishedSlot = montageState.curSlot;
+            montageState.curSlot = incoming;
+            montageState.curSeg2Slot = montageState.nextSeg2Slot;
+            montageState.nextSeg1Slot = finishedSlot;
+            montageState.nextSeg2Slot = -1;
+
+            pauseSlot(finishedSlot, false);
+            setSlotOpacity(finishedSlot, 0);
+            setSlotVolume(finishedSlot, 0);
+            setSlotZIndex(finishedSlot, 1);
+
+            setSlotOpacity(montageState.curSlot, 1);
+            setSlotVolume(montageState.curSlot, 1);
+            setSlotZIndex(montageState.curSlot, 2);
+
+            montageState.currentClipIdx = nextClipIdx;
+            montageState.clipElapsedMs = MONTAGE_CROSSFADE_MS;
+            montageState.seg2FadeStarted = false;
+            montageState.jumpedToSeg2 = false;
+            montageState.crossfadeStarted = false;
+            montageState.bufferStallMs = 0;
+            montageState.preloadStage = 2; // seg2 déjà lancé à t=8s
+            updateActiveSlotPointerEvents();
+
+            if (nextClipIdx + 1 < montageState.clips.length) {
+                preloadClipInSlot(montageState.nextSeg1Slot, nextClipIdx + 1, MONTAGE_SEG1_START, false);
+            }
+        }
+
+        montageState.rafId = requestAnimationFrame(tick);
+    };
+
+    montageState.rafId = requestAnimationFrame(tick);
+}
+
+async function startBattleMontageFrom(clipIdx = 0) {
+    if (!montageState.clips.length) return;
+    stopBattleMontage();
+    initMontageSlotElements();
+
+    const safeIdx = Math.max(0, Math.min(montageState.clips.length - 1, clipIdx));
+    const myRun = montageState.runId;
+
+    document.getElementById('montage-countdown-overlay')?.classList.add('hidden');
+    document.getElementById('montage-winner-overlay')?.classList.add('hidden');
+    const ppBtn = document.getElementById('btn-montage-play-pause');
+    if (ppBtn) ppBtn.innerText = "⏸ Pause";
+
+    montageState.curSlot = 0;
+    montageState.curSeg2Slot = 1;
+    montageState.nextSeg1Slot = 2;
+    montageState.nextSeg2Slot = -1;
+    montageState.currentClipIdx = safeIdx;
+    montageState.clipElapsedMs = 0;
+    montageState.bufferStallMs = 0;
+    montageState.seg2FadeStarted = false;
+    montageState.jumpedToSeg2 = false;
+    montageState.crossfadeStarted = false;
+    montageState.preloadStage = 0; // Ne lance les préchargements qu'une fois le Slot 0 démarré !
+    montageState.isPlaying = true;
+    montageState.isPaused = false;
+
+    setSlotZIndex(0, 2); setSlotOpacity(0, 1);
+    setSlotZIndex(1, 1); setSlotOpacity(1, 0);
+    setSlotZIndex(2, 1); setSlotOpacity(2, 0);
+    updateActiveSlotPointerEvents();
+    updateMontageUI(safeIdx);
+    setBufferingBadge(true);
+
+    // 100 % de la bande passante d'abord sur le lecteur actif (55 s) !
+    preloadClipInSlot(0, safeIdx, MONTAGE_SEG1_START, true);
+
+    if (myRun !== montageState.runId) return;
+    startMontageLoop(myRun);
+}
+
+function getFullscreenElement() {
+    return document.fullscreenElement || document.webkitFullscreenElement || null;
+}
+
+async function toggleBattleMontageFullscreen() {
+    const stage = document.getElementById('battle-montage-stage');
+    if (!stage) return;
+
+    try {
+        if (getFullscreenElement()) {
+            if (document.exitFullscreen) await document.exitFullscreen();
+            else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
+        } else {
+            if (stage.requestFullscreen) await stage.requestFullscreen();
+            else if (stage.webkitRequestFullscreen) stage.webkitRequestFullscreen();
+        }
+    } catch (err) {
+        console.warn("[Montage] Plein écran refusé :", err);
+    }
+}
+
+function updateMontageFullscreenUI() {
+    const btn = document.getElementById('btn-montage-fullscreen');
+    const isFs = getFullscreenElement()?.id === 'battle-montage-stage';
+    if (btn) btn.innerText = isFs ? "✕ Quitter plein écran" : "⛶ Plein écran";
 }
 
 async function init() {
@@ -2513,6 +4471,11 @@ async function init() {
         updateAscensionHUD();
     });
 
+    document.getElementById('btn-montage-fullscreen')?.addEventListener('click', toggleBattleMontageFullscreen);
+    document.getElementById('btn-montage-exit-fs')?.addEventListener('click', toggleBattleMontageFullscreen);
+    document.addEventListener('fullscreenchange', updateMontageFullscreenUI);
+    document.addEventListener('webkitfullscreenchange', updateMontageFullscreenUI);
+
     // CHOIX DES PERKS AUX PALIERS
     document.getElementById('perk-5050').addEventListener('click', () => { stocks.fifty++; resumeAfterPerk(); });
     document.getElementById('perk-purify').addEventListener('click', () => { stocks.purify++; resumeAfterPerk(); });
@@ -2535,6 +4498,10 @@ async function init() {
     document.getElementById('btn-next-question').addEventListener('click', nextStep);
     
     document.getElementById('btn-restart').addEventListener('click', () => {
+        if (activeRoomRef) {
+    off(activeRoomRef);
+    activeRoomRef = null;
+}
         clearAllTimers();
         stopAudio();
         showScreen('screen-menu');
@@ -2552,6 +4519,88 @@ async function init() {
             nativePlayer.muted = false;
         }
     });
+
+    document.getElementById('btn-battle-reroll')?.addEventListener('click', useBattleReroll);
+    document.getElementById('btn-battle-prev-rating')?.addEventListener('click', () => {
+        if (battleJudgeIndex <= 0) return;
+        battleJudgeIndex--;
+        renderBattleJudgeRound();
+    });
+    document.getElementById('btn-battle-edit-ratings')?.addEventListener('click', () => {
+        openBattleRatingForEdit(Math.max(0, battleRounds.length - 1));
+    });
+    document.getElementById('btn-montage-unmute')?.addEventListener('click', (e) => {
+        montageState.slots.forEach((_, idx) => setSlotVolume(idx, idx === montageState.curSlot ? 1 : 0));
+        e.target.classList.add('hidden');
+    });
+
+    // --- CONTRÔLES DU MONTAGE DUEL À THÈME ---
+    document.getElementById('btn-montage-start')?.addEventListener('click', () => startBattleMontageFrom(0));
+    document.getElementById('btn-montage-replay')?.addEventListener('click', () => startBattleMontageFrom(0));
+    document.getElementById('btn-montage-replay-end')?.addEventListener('click', () => startBattleMontageFrom(0));
+
+    document.getElementById('btn-montage-prev')?.addEventListener('click', () => {
+        if (!montageState.clips.length) return;
+        startMontageMontageSafe(montageState.currentClipIdx - 1);
+    });
+    document.getElementById('btn-montage-next')?.addEventListener('click', () => {
+        if (!montageState.clips.length) return;
+        startMontageMontageSafe(montageState.currentClipIdx + 1);
+    });
+    function startMontageMontageSafe(idx) {
+        const clamped = Math.max(0, Math.min(montageState.clips.length - 1, idx));
+        startBattleMontageFrom(clamped);
+    }
+
+    document.getElementById('btn-montage-play-pause')?.addEventListener('click', () => {
+        if (!montageState.isPlaying) return;
+        setMontagePaused(!montageState.isPaused);
+    });
+
+    document.getElementById('btn-montage-toggle-details')?.addEventListener('click', () => {
+        document.getElementById('battle-total-summary')?.classList.toggle('hidden');
+        document.getElementById('battle-rounds-summary')?.classList.toggle('hidden');
+    });
+
+    // --- MODE DUEL À THÈME ---
+    document.getElementById('btn-battle-stop-preview')?.addEventListener('click', () => {
+        document.getElementById('battle-preview-box').innerHTML = "";
+        document.getElementById('battle-preview-wrapper').classList.add('hidden');
+    });
+    document.getElementById('btn-battle-confirm-pick')?.addEventListener('click', submitBattlePick);
+    document.getElementById('btn-battle-submit-rating')?.addEventListener('click', submitBattleRating);
+
+    document.getElementById('btn-montage-play-pause')?.addEventListener('click', (e) => {
+        if (!montageState.isPlaying) return;
+        montageState.isPaused = !montageState.isPaused;
+        if (montageState.isPaused) {
+            pauseSlot(montageState.curSlot);
+            if (montageState.crossfadeStarted) pauseSlot(montageState.nextSeg1Slot);
+            setBufferingBadge(false);
+            e.target.innerText = "▶ Reprendre";
+        } else {
+            resumeSlot(montageState.curSlot);
+            if (montageState.crossfadeStarted) resumeSlot(montageState.nextSeg1Slot);
+            e.target.innerText = "⏸ Pause";
+        }
+    });
+    const rateSlider = document.getElementById('battle-rate-slider');
+    const rateInput = document.getElementById('battle-rate-input');
+    if (rateSlider && rateInput) {
+        rateSlider.addEventListener('input', () => {
+            rateInput.value = formatScore1(rateSlider.value);
+        });
+        rateInput.addEventListener('input', () => {
+            const v = parseFloat(String(rateInput.value).replace(',', '.'));
+            if (Number.isFinite(v)) rateSlider.value = String(Math.min(10, Math.max(0, v)));
+        });
+        rateInput.addEventListener('blur', () => {
+            const v = parseFloat(String(rateInput.value).replace(',', '.'));
+            const clamped = Number.isFinite(v) ? Math.min(10, Math.max(0, v)) : 5;
+            rateInput.value = formatScore1(clamped);
+            rateSlider.value = String(Math.round(clamped * 10) / 10);
+        });
+    }
 
     loadYoutubeAPI();
 }
