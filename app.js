@@ -1525,6 +1525,7 @@ function endGame(roomData = null) {
     clearAllTimers();
     stopAudio();
     resetVideoVisibility();
+    hideBattleResultsUI();
 
     const waitingContainer = document.getElementById('waiting-video-container');
     if (waitingContainer) waitingContainer.innerHTML = "";
@@ -1698,6 +1699,7 @@ function endGameAscension() {
     stopAudio();
     resetVideoVisibility();
     removeMalusEffects();
+    hideBattleResultsUI();
     
     // Masque le HUD de survie
     const hud = document.getElementById('ascension-hud');
@@ -2729,19 +2731,26 @@ function clearBattleMedia() {
 }
 
 function hideBattleResultsUI() {
-    if (getFullscreenElement()?.id === 'battle-montage-stage') {
-        if (document.exitFullscreen) document.exitFullscreen().catch(() => {});
-        else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
-    }
     clearTimeout(montageAutoLaunchTimer);
     clearInterval(montageCountdownInterval);
     montageAutoLaunchTimer = null;
     montageCountdownInterval = null;
+
     if (typeof stopBattleMontage === "function") stopBattleMontage();
+    if (typeof getFullscreenElement === "function" && getFullscreenElement()?.id === 'battle-montage-stage') {
+        if (document.exitFullscreen) document.exitFullscreen().catch(() => {});
+        else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
+    }
+
     const container = document.querySelector('.container');
     if (container) container.classList.remove('wide-battle', 'montage-active');
+
     document.getElementById('battle-results-container')?.classList.add('hidden');
     document.getElementById('battle-awards-box')?.classList.add('hidden');
+    document.getElementById('battle-total-summary')?.classList.add('hidden');
+    document.getElementById('battle-rounds-summary')?.classList.add('hidden');
+    document.getElementById('montage-countdown-overlay')?.classList.add('hidden');
+    document.getElementById('montage-winner-overlay')?.classList.add('hidden');
 
     document.querySelector('.final-scores')?.classList.remove('hidden');
     document.querySelector('.history-section')?.classList.remove('hidden');
