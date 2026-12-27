@@ -2387,7 +2387,6 @@ function listenToRoom() {
                     battleTransitionLock = "finished";
                     update(ref(db, `rooms/${roomCode}`), {
                         status: "finished",
-                        hofSaved: false,
                         battleMontage: { startAt: Date.now() + 2500 }
                     })
                         .then(() => console.info("[Battle] Passage aux résultats (montage synchro)."))
@@ -2402,7 +2401,6 @@ function listenToRoom() {
                             if (snap.val() === "battle_judging") {
                                 update(ref(db, `rooms/${roomCode}`), {
                                     status: "finished",
-                                    hofSaved: false,
                                     battleMontage: { startAt: Date.now() + 2500 }
                                 })
                                     .catch(err => console.error("[Battle] Relais p2 finished échoué :", err));
@@ -2744,7 +2742,6 @@ function hideBattleResultsUI() {
     if (container) container.classList.remove('wide-battle', 'montage-active');
     document.getElementById('battle-results-container')?.classList.add('hidden');
     document.getElementById('battle-awards-box')?.classList.add('hidden');
-    document.getElementById('battle-hof-box')?.classList.add('hidden');
 
     document.querySelector('.final-scores')?.classList.remove('hidden');
     document.querySelector('.history-section')?.classList.remove('hidden');
@@ -3460,9 +3457,6 @@ function endGameBattle(roomData) {
             </div>
         `;
     }
-
-    // Hall of Fame (sauvegardé par p1 uniquement, affiché chez les 2)
-    saveTracksToHallOfFame(roomData).finally(() => loadBattleHallOfFame());
 
     // Lancement SYNCHRONISÉ automatique du montage (sans bouton "Lancer")
     stopBattleMontage();
